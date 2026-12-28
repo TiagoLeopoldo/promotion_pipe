@@ -18,8 +18,10 @@ from automation.core.contracts import (
     ValidationError,
 )
 from automation.core.integrity import build_manifest, verify_integrity
+from automation.core.media_inspect import VALID_ASSET_TYPES, VisualAssetManager
 from automation.core.security_guard import DEFAULT_CONSENT_TTL_MINUTES, SecurityGuard
-from automation.core.state_store import StateStore
+from automation.core.state_store import StateStore, resolve_confined_path
+from automation.core.strategy_engine import VALID_DIMENSIONS, StrategyEngine
 
 DEFAULT_ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -68,7 +70,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_init = sub.add_parser("init-workspace", help="Inicializa workspace isolado de projeto.")
     p_init.add_argument("--project-slug", required=True)
     p_init.add_argument("--mode", required=True, choices=["zero", "existing_readonly"])
-    p_init.add_argument("--connector-accounts", default="{}")
+    p_init.add_argument(
+        "--connector-accounts",
+        default="{}",
+        help='Mapeamento JSON de contas por conector. Exemplo: \'{"instagram": ["ig_1"], "threads": ["th_1"]}\'',
+    )
     p_init.add_argument("--idempotent-reuse", action="store_true")
 
     p_rec = sub.add_parser("record-consent", help="Registra consentimento de pesquisa externa.")
@@ -109,7 +115,75 @@ def _build_parser() -> argparse.ArgumentParser:
     p_skill = sub.add_parser("validate-skill-access", help="Valida acesso exclusivo a skill pp_*.")
     p_skill.add_argument("--skill-name", required=True)
 
+    p_sdraft = sub.add_parser("strategy-save-draft", help="Salva rascunho de dimensão estratégica.")
+    p_sdraft.add_argument("--project-slug", required=True)
+    p_sdraft.add_argument("--dimension", required=True, choices=list(VALID_DIMENSIONS))
+    g_sdraft = p_sdraft.add_mutually_exclusive_group(required=True)
+    g_sdraft.add_argument(
+        "--payload-json",
+        help='Payload JSON da dimensão. Exemplo: \'{"niche": "Ergonomia", "subniche": "Cadeiras"}\'',
+    )
+    g_sdraft.add_argument(
+        "--payload-file",
+        help="Caminho relativo ao workspace contendo o payload JSON.",
+    )
+
+    p_sapp = sub.add_parser("strategy-approve", help="Valida e aprova uma dimensão estratégica.")
+    p_sapp.add_argument("--project-slug", required=True)
+    p_sapp.add_argument("--dimension", required=True, choices=list(VALID_DIMENSIONS))
+
+    p_sexp = sub.add_parser("strategy-export", help="Exporta dossiê estratégico (JSON e Markdown).")
+    p_sexp.add_argument("--project-slug", required=True)
+
+    p_vbrief = sub.add_parser("visual-asset-brief", help="Cria/atualiza briefing de artefato visual.")
+    p_vbrief.add_argument("--project-slug", required=True)
+    p_vbrief.add_argument("--asset-type", required=True, choices=list(VALID_ASSET_TYPES))
+    g_vbrief = p_vbrief.add_mutually_exclusive_group(required=True)
+    g_vbrief.add_argument(
+        "--payload-json",
+        help='Briefing JSON do ativo. Exemplo: \'{"prompt": "Logo minimalista azul", "style": "flat"}\'',
+    )
+    g_vbrief.add_argument(
+        "--payload-file",
+        help="Caminho relativo ao workspace contendo o briefing JSON.",
+    )
+
+    p_vreg = sub.add_parser("visual-asset-register", help="Registra imagem gerada em assets/ com validação binária.")
+    p_vreg.add_argument("--project-slug", required=True)
+    p_vreg.add_argument("--asset-type", required=True, choices=list(VALID_ASSET_TYPES))
+    p_vreg.add_argument("--relative-path", required=True)
+
+    p_vrev = sub.add_parser("visual-asset-review", help="Aprova ou rejeita artefato visual gerado.")
+    p_vrev.add_argument("--project-slug", required=True)
+    p_vrev.add_argument("--asset-type", required=True, choices=list(VALID_ASSET_TYPES))
+    p_vrev.add_argument("--decision", required=True, choices=["approved", "rejected"])
+    p_vrev.add_argument("--reason", default="")
+
+    p_trans = sub.add_parser("transition-active", help="Transiciona existing_readonly -> existing_active.")
+    p_trans.add_argument("--project-slug", required=True)
+    p_trans.add_argument("--operator-confirmed", action="store_true")
+
     return parser
+
+
+def _load_json_payload(
+    store: StateStore, project_slug: str, payload_json: str | None, payload_file: str | None
+) -> dict[str, Any]:
+    if payload_json is not None:
+        raw_text = payload_json
+    else:
+        ws_dir = store.workspace_dir(project_slug)
+        confined = resolve_confined_path(ws_dir, payload_file or "")
+        if not confined.is_file():
+            raise ValidationError(f"Arquivo de payload não encontrado no workspace: {payload_file}")
+        raw_text = confined.read_text(encoding="utf-8")
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise ValidationError(f"JSON inválido no payload: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValidationError("Payload JSON deve ser um objeto.")
+    return data
 
 
 def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
@@ -226,6 +300,50 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
             "status": "ok",
             "skill_name": allowed_skill,
             "allowed": True,
+        }
+
+    engine = StrategyEngine(store, guard)
+    assets_mgr = VisualAssetManager(store)
+
+    if args.command == "strategy-save-draft":
+        slug = validate_project_slug(args.project_slug)
+        payload = _load_json_payload(store, slug, args.payload_json, args.payload_file)
+        saved = engine.save_draft(slug, args.dimension, payload)
+        return {"status": "ok", "record": saved}
+
+    if args.command == "strategy-approve":
+        slug = validate_project_slug(args.project_slug)
+        approved = engine.approve_dimension(slug, args.dimension)
+        return {"status": "ok", "record": approved}
+
+    if args.command == "strategy-export":
+        slug = validate_project_slug(args.project_slug)
+        exported = engine.export_dossier(slug)
+        return {"status": "ok", **exported}
+
+    if args.command == "visual-asset-brief":
+        slug = validate_project_slug(args.project_slug)
+        briefing = _load_json_payload(store, slug, args.payload_json, args.payload_file)
+        asset = assets_mgr.create_briefing(slug, args.asset_type, briefing)
+        return {"status": "ok", "asset": asset}
+
+    if args.command == "visual-asset-register":
+        slug = validate_project_slug(args.project_slug)
+        asset = assets_mgr.register_generated(slug, args.asset_type, args.relative_path)
+        return {"status": "ok", "asset": asset}
+
+    if args.command == "visual-asset-review":
+        slug = validate_project_slug(args.project_slug)
+        asset = assets_mgr.review_asset(slug, args.asset_type, args.decision, args.reason)
+        return {"status": "ok", "asset": asset}
+
+    if args.command == "transition-active":
+        slug = validate_project_slug(args.project_slug)
+        binding = guard.transition_to_existing_active(slug, bool(args.operator_confirmed))
+        return {
+            "status": "ok",
+            "project_slug": binding.project_slug,
+            "mode": binding.mode.value,
         }
 
     raise ValidationError(f"Subcomando desconhecido: {args.command}")

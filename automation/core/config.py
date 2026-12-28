@@ -22,14 +22,19 @@ def validate_project_slug(project_slug: str) -> str:
     return project_slug
 
 
-def parse_workspace_mode(mode: str) -> WorkspaceMode:
-    """Converte string para WorkspaceMode aceitando apenas 'zero' ou 'existing_readonly'."""
+def parse_workspace_mode(mode: str, allow_active: bool = False) -> WorkspaceMode:
+    """Converte string para WorkspaceMode; init-workspace aceita apenas 'zero' ou 'existing_readonly'."""
     try:
-        return WorkspaceMode(mode)
+        parsed = WorkspaceMode(mode)
     except ValueError as exc:
         raise ValidationError(
             f"Modo de workspace inválido '{mode}': permitidos apenas 'zero' e 'existing_readonly'."
         ) from exc
+    if parsed == WorkspaceMode.EXISTING_ACTIVE and not allow_active:
+        raise ValidationError(
+            "Modo 'existing_active' não é permitido na inicialização; use 'existing_readonly' e transicione após auditoria aprovada."
+        )
+    return parsed
 
 
 def load_project_config(config_path: Path) -> ProjectBinding:

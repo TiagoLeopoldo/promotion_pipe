@@ -19,6 +19,7 @@ from automation.core.contracts import (
     ImmutabilityViolationError,
     LegacySkillAccessError,
     MissingEvidenceError,
+    ProjectBinding,
     PromotionPipeError,
     QuarantineRecord,
     QuarantineViolationError,
@@ -295,3 +296,84 @@ class SecurityGuard:
         except DuplicateIdempotencyKeyError as exc:
             self._audit_block(slug, exc, {"action_id": envelope.action_id})
             raise
+
+    def validate_market_evidence(
+        self,
+        *,
+        project_slug: str,
+        source: str,
+        query_scope: str,
+        purpose: str,
+        quarantine_record_ids: tuple[str, ...],
+        evidence_ids: tuple[str, ...],
+    ) -> None:
+        """Valida item evidencia_pesquisada sob RN-SEC-02 e RN-SEC-03."""
+        self.check_research_consent(
+            project_slug,
+            source=source,
+            query_scope=query_scope,
+            purpose=purpose,
+        )
+
+        clean_evidences = [str(ev).strip() for ev in evidence_ids if str(ev).strip()]
+        if not clean_evidences:
+            err = MissingEvidenceError(
+                "Item 'evidencia_pesquisada' exige lista evidence_ids não vazia.",
+                details={"source": source, "query_scope": query_scope},
+            )
+            self._audit_block(project_slug, err, {"source": source})
+            raise err
+
+        clean_q_ids = [str(q).strip() for q in quarantine_record_ids if str(q).strip()]
+        if not clean_q_ids:
+            err_q = QuarantineViolationError(
+                "Item 'evidencia_pesquisada' exige quarantine_record_ids não vazio em quarantine/.",
+                details={"source": source},
+            )
+            self._audit_block(project_slug, err_q, {"source": source})
+            raise err_q
+
+        for q_id in clean_q_ids:
+            q_rec = self.store.get_quarantine_record(project_slug, q_id)
+            if q_rec is None:
+                err_missing = QuarantineViolationError(
+                    f"Registro de quarentena '{q_id}' não encontrado em workspaces/{project_slug}/quarantine/.",
+                    details={"quarantine_id": q_id},
+                )
+                self._audit_block(project_slug, err_missing, {"quarantine_id": q_id})
+                raise err_missing
+            if q_rec.injection_detected:
+                err_inj = QuarantineViolationError(
+                    f"Registro de quarentena '{q_id}' sinalizado com injection_detected=True está bloqueado.",
+                    details={"quarantine_id": q_id, "injection_detected": True},
+                )
+                self._audit_block(project_slug, err_inj, {"quarantine_id": q_id})
+                raise err_inj
+
+    def transition_to_existing_active(
+        self, project_slug: str, operator_confirmed: bool
+    ) -> ProjectBinding:
+        """Transiciona workspace existing_readonly -> existing_active após auditoria aprovada."""
+        binding = self.store.load_binding(project_slug)
+        if binding.mode != WorkspaceMode.EXISTING_READONLY:
+            raise ValidationError(
+                f"Transição para 'existing_active' permitida apenas a partir de 'existing_readonly' (atual: '{binding.mode.value}').",
+                code="INVALID_MODE_TRANSITION",
+            )
+
+        versions = self.store.get_dimension_versions(project_slug, "existing_account_audit")
+        if versions["latest_approved"] is None:
+            raise ValidationError(
+                "Transição para 'existing_active' exige 'existing_account_audit' em status 'approved'.",
+                code="AUDIT_APPROVAL_REQUIRED",
+            )
+
+        if not operator_confirmed:
+            raise ValidationError(
+                "Transição para 'existing_active' exige confirmação explícita do operador.",
+                code="OPERATOR_CONFIRMATION_REQUIRED",
+            )
+
+        return self.store.transition_workspace_mode(
+            project_slug, WorkspaceMode.EXISTING_ACTIVE
+        )

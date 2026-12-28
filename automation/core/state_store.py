@@ -5,8 +5,10 @@ from __future__ import annotations
 import contextlib
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import sqlite3
+import tempfile
 from typing import Any
 
 from automation.core.config import load_project_config, save_project_config, validate_project_slug
@@ -19,6 +21,7 @@ from automation.core.contracts import (
     ResearchConsent,
     ValidationError,
     WorkspaceConflictError,
+    WorkspaceMode,
 )
 
 
@@ -128,6 +131,32 @@ class StateStore:
                     BEGIN
                         SELECT RAISE(ABORT, 'audit_log is append-only');
                     END;
+
+                    CREATE TABLE IF NOT EXISTS strategy_dimensions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        project_slug TEXT NOT NULL,
+                        dimension TEXT NOT NULL,
+                        version INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        payload_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        UNIQUE(project_slug, dimension, version)
+                    );
+
+                    CREATE TABLE IF NOT EXISTS visual_assets (
+                        asset_type TEXT NOT NULL,
+                        project_slug TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        briefing_json TEXT NOT NULL,
+                        relative_path TEXT,
+                        sha256 TEXT,
+                        width INTEGER,
+                        height INTEGER,
+                        rejection_reason TEXT,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (project_slug, asset_type)
+                    );
                     """
                 )
                 conn.execute(
@@ -423,3 +452,342 @@ class StateStore:
             }
             for row in rows
         ]
+
+    def _ensure_strategy_schema(self, db_path: Path) -> None:
+        with self._connect(db_path) as conn:
+            with conn:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS strategy_dimensions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        project_slug TEXT NOT NULL,
+                        dimension TEXT NOT NULL,
+                        version INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        payload_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        UNIQUE(project_slug, dimension, version)
+                    );
+
+                    CREATE TABLE IF NOT EXISTS visual_assets (
+                        asset_type TEXT NOT NULL,
+                        project_slug TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        briefing_json TEXT NOT NULL,
+                        relative_path TEXT,
+                        sha256 TEXT,
+                        width INTEGER,
+                        height INTEGER,
+                        rejection_reason TEXT,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (project_slug, asset_type)
+                    );
+                    """
+                )
+
+    def save_strategy_dimension(
+        self,
+        project_slug: str,
+        dimension: str,
+        status: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Persiste dimensão estratégica preservando versões approved anteriores."""
+        if status not in ("draft", "approved"):
+            raise ValidationError(f"Status estratégico inválido: '{status}'.")
+        db_path = self._db_path(project_slug)
+        self._ensure_strategy_schema(db_path)
+        now = _utc_now_iso()
+        payload_text = json.dumps(payload, ensure_ascii=False)
+
+        with self._connect(db_path) as conn:
+            with conn:
+                latest = conn.execute(
+                    """
+                    SELECT id, version, status FROM strategy_dimensions
+                    WHERE project_slug = ? AND dimension = ?
+                    ORDER BY version DESC
+                    LIMIT 1
+                    """,
+                    (project_slug, dimension),
+                ).fetchone()
+
+                if latest is None:
+                    version = 1
+                    conn.execute(
+                        """
+                        INSERT INTO strategy_dimensions (
+                            project_slug, dimension, version, status, payload_json, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (project_slug, dimension, version, status, payload_text, now, now),
+                    )
+                    event_type = "STRATEGY_DIMENSION_APPROVED" if status == "approved" else "STRATEGY_DRAFT_CREATED"
+                elif latest["status"] == "draft":
+                    version = int(latest["version"])
+                    conn.execute(
+                        """
+                        UPDATE strategy_dimensions
+                        SET status = ?, payload_json = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (status, payload_text, now, latest["id"]),
+                    )
+                    event_type = "STRATEGY_DIMENSION_APPROVED" if status == "approved" else "STRATEGY_DRAFT_UPDATED"
+                else:
+                    # Versão anterior está approved: nunca sobrescreve; cria v+1
+                    version = int(latest["version"]) + 1
+                    conn.execute(
+                        """
+                        INSERT INTO strategy_dimensions (
+                            project_slug, dimension, version, status, payload_json, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (project_slug, dimension, version, status, payload_text, now, now),
+                    )
+                    event_type = "STRATEGY_DIMENSION_APPROVED" if status == "approved" else "STRATEGY_NEW_DRAFT_VERSION"
+
+                conn.execute(
+                    """
+                    INSERT INTO audit_log (project_slug, event_type, details_json, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        project_slug,
+                        event_type,
+                        json.dumps({"dimension": dimension, "version": version, "status": status}, ensure_ascii=False),
+                        now,
+                    ),
+                )
+
+        return {
+            "project_slug": project_slug,
+            "dimension": dimension,
+            "version": version,
+            "status": status,
+            "payload": payload,
+            "updated_at": now,
+        }
+
+    def get_dimension_versions(
+        self, project_slug: str, dimension: str
+    ) -> dict[str, Any]:
+        """Retorna latest_approved e active_draft separados para uma dimensão."""
+        db_path = self._db_path(project_slug)
+        self._ensure_strategy_schema(db_path)
+        with self._connect(db_path) as conn:
+            rows = conn.execute(
+                """
+                SELECT version, status, payload_json, created_at, updated_at
+                FROM strategy_dimensions
+                WHERE project_slug = ? AND dimension = ?
+                ORDER BY version ASC
+                """,
+                (project_slug, dimension),
+            ).fetchall()
+
+        latest_approved: dict[str, Any] | None = None
+        active_draft: dict[str, Any] | None = None
+        history: list[dict[str, Any]] = []
+        for row in rows:
+            item = {
+                "dimension": dimension,
+                "version": int(row["version"]),
+                "status": row["status"],
+                "payload": json.loads(row["payload_json"]),
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+            }
+            history.append(item)
+            if item["status"] == "approved":
+                latest_approved = item
+            elif item["status"] == "draft":
+                active_draft = item
+
+        return {
+            "latest_approved": latest_approved,
+            "active_draft": active_draft,
+            "history": history,
+        }
+
+    def list_strategy_dimensions(self, project_slug: str) -> list[str]:
+        db_path = self._db_path(project_slug)
+        self._ensure_strategy_schema(db_path)
+        with self._connect(db_path) as conn:
+            rows = conn.execute(
+                """
+                SELECT DISTINCT dimension FROM strategy_dimensions
+                WHERE project_slug = ?
+                ORDER BY dimension ASC
+                """,
+                (project_slug,),
+            ).fetchall()
+        return [str(r["dimension"]) for r in rows]
+
+    def get_visual_asset(self, project_slug: str, asset_type: str) -> dict[str, Any] | None:
+        db_path = self._db_path(project_slug)
+        self._ensure_strategy_schema(db_path)
+        with self._connect(db_path) as conn:
+            row = conn.execute(
+                """
+                SELECT asset_type, project_slug, status, briefing_json,
+                       relative_path, sha256, width, height, rejection_reason, updated_at
+                FROM visual_assets
+                WHERE project_slug = ? AND asset_type = ?
+                """,
+                (project_slug, asset_type),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "asset_type": row["asset_type"],
+            "project_slug": row["project_slug"],
+            "status": row["status"],
+            "briefing": json.loads(row["briefing_json"]),
+            "relative_path": row["relative_path"],
+            "sha256": row["sha256"],
+            "width": row["width"],
+            "height": row["height"],
+            "rejection_reason": row["rejection_reason"],
+            "updated_at": row["updated_at"],
+        }
+
+    def upsert_visual_asset(
+        self,
+        *,
+        project_slug: str,
+        asset_type: str,
+        status: str,
+        briefing: dict[str, Any],
+        relative_path: str | None,
+        sha256: str | None,
+        width: int | None,
+        height: int | None,
+        rejection_reason: str | None,
+        audit_event: str,
+        audit_details: dict[str, Any],
+    ) -> dict[str, Any]:
+        db_path = self._db_path(project_slug)
+        self._ensure_strategy_schema(db_path)
+        now = _utc_now_iso()
+        briefing_text = json.dumps(briefing, ensure_ascii=False)
+        with self._connect(db_path) as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO visual_assets (
+                        asset_type, project_slug, status, briefing_json,
+                        relative_path, sha256, width, height, rejection_reason, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(project_slug, asset_type) DO UPDATE SET
+                        status = excluded.status,
+                        briefing_json = excluded.briefing_json,
+                        relative_path = excluded.relative_path,
+                        sha256 = excluded.sha256,
+                        width = excluded.width,
+                        height = excluded.height,
+                        rejection_reason = excluded.rejection_reason,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        asset_type,
+                        project_slug,
+                        status,
+                        briefing_text,
+                        relative_path,
+                        sha256,
+                        width,
+                        height,
+                        rejection_reason,
+                        now,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO audit_log (project_slug, event_type, details_json, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        project_slug,
+                        audit_event,
+                        json.dumps(audit_details, ensure_ascii=False),
+                        now,
+                    ),
+                )
+        return {
+            "asset_type": asset_type,
+            "project_slug": project_slug,
+            "status": status,
+            "briefing": briefing,
+            "relative_path": relative_path,
+            "sha256": sha256,
+            "width": width,
+            "height": height,
+            "rejection_reason": rejection_reason,
+            "updated_at": now,
+        }
+
+    def transition_workspace_mode(
+        self, project_slug: str, new_mode: WorkspaceMode
+    ) -> ProjectBinding:
+        """Atualiza config.json e project_metadata atomicamente com rollback em falha."""
+        ws_dir = self.workspace_dir(project_slug)
+        config_path = resolve_confined_path(ws_dir, "config.json")
+        db_path = self._db_path(project_slug)
+        old_binding = self.load_binding(project_slug)
+        old_raw = config_path.read_text(encoding="utf-8")
+        new_binding = ProjectBinding(
+            project_slug=old_binding.project_slug,
+            mode=new_mode,
+            connector_accounts=old_binding.connector_accounts,
+        )
+        new_raw = json.dumps(new_binding.to_dict(), indent=2, ensure_ascii=False) + "\n"
+
+        # Escrita atômica via arquivo temporário no mesmo diretório
+        fd, tmp_name = tempfile.mkstemp(dir=ws_dir, prefix=".config_", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(new_raw)
+            os.replace(tmp_name, config_path)
+        except Exception:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+            raise
+
+        now = _utc_now_iso()
+        try:
+            with self._connect(db_path) as conn:
+                with conn:
+                    conn.execute(
+                        """
+                        UPDATE project_metadata
+                        SET mode = ?, updated_at = ?
+                        WHERE project_slug = ?
+                        """,
+                        (new_mode.value, now, project_slug),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO audit_log (project_slug, event_type, details_json, created_at)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (
+                            project_slug,
+                            "WORKSPACE_MODE_TRANSITIONED",
+                            json.dumps(
+                                {
+                                    "from_mode": old_binding.mode.value,
+                                    "to_mode": new_mode.value,
+                                },
+                                ensure_ascii=False,
+                            ),
+                            now,
+                        ),
+                    )
+        except Exception:
+            # Rollback determinístico de config.json caso SQLite falhe
+            config_path.write_text(old_raw, encoding="utf-8", newline="\n")
+            raise
+
+        return new_binding

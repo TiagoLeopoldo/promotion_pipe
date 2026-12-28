@@ -15,3 +15,6 @@ Coordenar o fluxo do `promotion_pipe` na VM do Meta Muse, delegando validações
 - Verificar integridade: `cd ~/workspace/promotion_pipe && python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe verify-integrity`
 - Inicializar projeto: `cd ~/workspace/promotion_pipe && python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe init-workspace --project-slug <slug> --mode <zero|existing_readonly> --connector-accounts <json>`
 - Validar ação: `cd ~/workspace/promotion_pipe && python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe validate-action ...`
+
+## Roteamento de Skills Especialistas
+- **Estratégia, Marca e Ativos Visuais**: Validar com `cd ~/workspace/promotion_pipe && python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe validate-skill-access --skill-name pp_strategy_brand` e descobrir via `muse.skill_search` (`pp_strategy_brand`).

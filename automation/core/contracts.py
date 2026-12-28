@@ -248,6 +248,7 @@ class ConnectorName(str, Enum):
 class WorkspaceMode(str, Enum):
     ZERO = "zero"
     EXISTING_READONLY = "existing_readonly"
+    EXISTING_ACTIVE = "existing_active"
 
 
 def _ensure_utc(dt: datetime, field_name: str) -> datetime:
