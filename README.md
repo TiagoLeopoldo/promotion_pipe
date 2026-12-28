@@ -37,7 +37,7 @@ Para instalar pela primeira vez, abra um chat novo no Meta Muse e envie a mensag
 > *"Quero instalar o projeto `promotion_pipe` nesta VM do Meta Muse. Execute os passos abaixo e me mostre o resultado:*
 > *1. Clone `[https://github.com/TiagoLeopoldo/promotion_pipe.git](https://github.com/TiagoLeopoldo/promotion_pipe.git)` em `~/workspace/promotion_pipe` (se a pasta já existir, apenas rode `git pull origin main` dentro dela).*
 > *2. Copie as 6 pastas de skills de `~/workspace/promotion_pipe/automation/skills/` para `~/workspace/custom-skills/` (`pp_orchestrator`, `pp_strategy_brand`, `pp_infra_channels`, `pp_analytics`, `pp_content_production` e `pp_publishing`), substituindo apenas essas 6 caso já existam — sem mexer em nenhuma outra pasta de `~/workspace/custom-skills/`.*
-> *3. Rode `cd ~/workspace/promotion_pipe && python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe verify-integrity` e confirme que a verificação retornou `status: ok` com `30` arquivos validados.*
+> *3. Rode `cd ~/workspace/promotion_pipe && python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe verify-integrity` e confirme que a verificação retornou `status: ok` com `33` arquivos validados.*
 > *4. Confirme que as 6 skills `pp_*` estão presentes em `~/workspace/custom-skills/`."*
 
 ### Como atualizar o projeto depois
@@ -130,22 +130,21 @@ Quando você cria um vídeo curto (`reels_short`) para o Instagram, o sistema di
 
 ## Painel Interativo (`Space promotion_pipe`)
 
-Sempre que você acionar o `promotion_pipe` no chat do Meta Muse (mesmo antes de cadastrar o primeiro projeto), a esteira atualiza e entrega o painel interativo offline (`workspaces/_dashboard/dashboard.html`) no Space `promotion_pipe`, em modo **100% somente leitura**.
+Sempre que você acionar o `promotion_pipe` no chat do Meta Muse (mesmo antes de cadastrar o primeiro projeto), a esteira atualiza e entrega o painel interativo offline (`workspaces/_dashboard/dashboard.html`) no Space `promotion_pipe`, em modo **100% somente leitura** e em **português simples** (com um resumo visual minimizado no HTML, sem expor IDs numéricos, caminhos internos ou comandos técnicos).
 
-### As 7 categorias do painel
-1. **Visão Geral:** modo do workspace (`zero`, `existing_readonly` ou `existing_active`), status de integridade, números-chave e bloco *"Precisa da sua atenção agora"*.
-2. **Canais & Páginas:** contas vinculadas (`ProjectBinding`), URL publicada na Cloudflare Pages e status de cada canal.
-3. **Conteúdo & Vídeo:** contagens por status (`draft`/`approved`/`rejected`), modo de vídeo (`image_local_edit` vs. `flow_clips_local_edit`), cenas bloqueadas por FinOps, idade dos dossiês de produto e status condicional de `comment_automation`.
-4. **Agenda & Alertas:** calendário em `-03:00`, status da fila, sub-estados pós-publicação (`automation_status`, `native_ai_label_status`) e alertas pendentes.
-5. **Análise & Frescor:** datas das últimas coletas sociais e importações de marketplace, gráfico do termômetro `30/60/90` dias e badges de frescor (*Atualizado* / *Atenção* / *Desatualizado*).
-6. **Auditoria & Registros:** tabela filtrável (somente leitura) de `audit_log`, consentimentos e itens de quarentena (marcados como `untrusted`, com segredos redigidos).
-7. **Como Usar:** manual embutido explicando cores, navegação e exemplos prontos de conversa.
+### As 7 abas orientadas a tarefa
+1. **Hoje:** mostra como sua operação está hoje, a próxima publicação, o que precisa da sua atenção e o próximo passo recomendado.
+2. **Posts e agenda:** acompanha as próximas publicações em horário local (`-03:00`) e o status do que já foi ao ar.
+3. **Produtos e vídeos:** resume os produtos cadastrados, o andamento dos conteúdos, vídeos e respostas automáticas configuradas.
+4. **Canais e página de links:** mostra as redes conectadas e o endereço publicado da sua página de links.
+5. **Resultados:** exibe quando seus números foram atualizados e o acompanhamento de metas (`30/60/90` dias) quando houver dados suficientes.
+6. **Histórico e segurança:** consulta somente leitura de ações registradas, autorizações de pesquisa e revisões de segurança.
+7. **Como usar:** guia curto explicando cores, navegação e como usar os botões do painel.
 
-### Como funcionam os botões do painel
-- **Botão principal (copiar pedido):** por segurança dentro do sandbox do Space, o navegador não executa Python nem altera arquivos diretamente. O botão copia um pedido em linguagem natural pronto para você colar no chat do Meta Muse (e, se a permissão de área de transferência estiver bloqueada no navegador, exibe o texto selecionado para cópia manual).
-- **Opção secundária recolhível:** revela e copia o comando CLI equivalente para usuários avançados.
+### Como funcionam os botões guiados (1-2-3)
+- **Botão principal (`Copiar pedido para ...`):** segue o fluxo *Toque para copiar → Cole no chat com o Muse → Confirme quando ele pedir*, com feedback acessível para leitores de tela (`Copiado. Agora cole no chat com o Muse.`) e fallback manual honesto caso o navegador bloqueie a cópia automática.
 
-> **Ressincronização na VM:** após atualizar o código via `git pull origin main`, lembre-se de copiar novamente a skill `pp_orchestrator` (junto com as demais skills `pp_*`) para `~/workspace/custom-skills/` e rodar `python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe verify-integrity` (confirmando `30` arquivos validados).
+> **Ressincronização na VM:** após atualizar o código via `git pull origin main`, lembre-se de copiar novamente a skill `pp_orchestrator` (junto com as demais skills `pp_*`) para `~/workspace/custom-skills/` e rodar `python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe verify-integrity` (confirmando `33` arquivos validados).
 
 ---
 
