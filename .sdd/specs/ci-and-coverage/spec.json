@@ -1,0 +1,22 @@
+{
+  "feature_name": "ci-and-coverage",
+  "created_at": "2026-12-28T18:25:02-03:00",
+  "updated_at": "2026-12-28T18:45:00-03:00",
+  "language": "pt",
+  "phase": "implemented",
+  "approvals": {
+    "requirements": {
+      "generated": true,
+      "approved": true
+    },
+    "design": {
+      "generated": true,
+      "approved": true
+    },
+    "tasks": {
+      "generated": true,
+      "approved": true
+    }
+  },
+  "ready_for_implementation": true
+}

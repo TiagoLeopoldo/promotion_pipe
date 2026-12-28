@@ -153,3 +153,28 @@ Sempre que você acionar o `promotion_pipe` no chat do Meta Muse (mesmo antes de
 * **Projetos isolados:** cada projeto fica guardado em sua própria pasta (`workspaces/<nome_do_projeto>/`), sem misturar dados ou contas.
 * **Histórico completo:** todas as aprovações, rejeições e publicações ficam registradas em um log de auditoria.
 * **Verificação de arquivos:** imagens e vídeos são conferidos antes de ir para a fila de publicação para evitar arquivos corrompidos ou trocados.
+
+---
+
+## Testes Locais e Cobertura (Linux / WSL)
+
+> **Atenção — Runtime da VM do Meta Muse:** não instale `pytest`, `pytest-cov` ou qualquer pacote de `requirements-dev.txt` na VM de produção do Meta Muse. O núcleo em `automation/core/` utiliza exclusivamente a biblioteca padrão do Python 3.12 (`stdlib`).
+
+Para validar alterações localmente em ambiente de desenvolvimento (Linux ou WSL):
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-dev.txt
+
+# Compilação de bytecode + integridade + suíte com cobertura por módulo
+python -m compileall -q automation tests
+python -m automation.core.cli --root-dir . verify-integrity
+pytest -v --cov=automation.core --cov-report=term-missing
+```
+
+### Como ler o relatório de cobertura
+- **`Stmts`:** total de linhas executáveis do módulo em `automation/core/`.
+- **`Miss`:** linhas não exercitadas pelos testes durante a execução.
+- **`Cover`:** percentual de cobertura do módulo (`(Stmts - Miss) / Stmts`).
+- **`Missing`:** intervalos exatos de linhas sem cobertura para orientar novos testes de regressão.
