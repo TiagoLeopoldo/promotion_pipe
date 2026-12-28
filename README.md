@@ -28,6 +28,24 @@ Você **não precisa saber programar** nem entender como a automação funciona 
 
 ---
 
+## Como instalar no Meta Muse (primeira vez)
+
+Você não precisa abrir terminal nem instalar pacotes extras (`pip`): o projeto usa apenas o `python3` nativo da VM.
+
+Para instalar pela primeira vez, abra um chat novo no Meta Muse e envie a mensagem abaixo (se o repositório for privado ou se você estiver usando um fork/cópia própria, autorize o acesso ao GitHub ou troque o link antes):
+
+> *"Quero instalar o projeto `promotion_pipe` nesta VM do Meta Muse. Execute os passos abaixo e me mostre o resultado:*
+> *1. Clone `[https://github.com/TiagoLeopoldo/promotion_pipe.git](https://github.com/TiagoLeopoldo/promotion_pipe.git)` em `~/workspace/promotion_pipe` (se a pasta já existir, apenas rode `git pull origin main` dentro dela).*
+> *2. Copie as 6 pastas de skills de `~/workspace/promotion_pipe/automation/skills/` para `~/workspace/custom-skills/` (`pp_orchestrator`, `pp_strategy_brand`, `pp_infra_channels`, `pp_analytics`, `pp_content_production` e `pp_publishing`), substituindo apenas essas 6 caso já existam — sem mexer em nenhuma outra pasta de `~/workspace/custom-skills/`.*
+> *3. Rode `cd ~/workspace/promotion_pipe && python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe verify-integrity` e confirme que a verificação retornou `status: ok` com `29` arquivos validados.*
+> *4. Confirme que as 6 skills `pp_*` estão presentes em `~/workspace/custom-skills/`."*
+
+### Como atualizar o projeto depois
+
+Sempre que houver uma versão nova no GitHub, peça no Muse para rodar `git pull origin main` em `~/workspace/promotion_pipe`, copiar novamente apenas as 6 pastas `pp_*` para `~/workspace/custom-skills/` e rodar `verify-integrity` para confirmar que está tudo íntegro.
+
+---
+
 ## Como iniciar o seu projeto
 
 Você pode começar de duas formas: **criando um projeto novo do zero** ou **conectando uma conta que você já usa**.
