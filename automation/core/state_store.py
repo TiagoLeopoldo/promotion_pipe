@@ -11,6 +11,7 @@ import sqlite3
 import tempfile
 from typing import Any
 
+from automation.core._content_store import ContentStoreMixin
 from automation.core.config import load_project_config, save_project_config, validate_project_slug
 from automation.core.contracts import (
     DuplicateIdempotencyKeyError,
@@ -45,7 +46,7 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-class StateStore:
+class StateStore(ContentStoreMixin):
     """Gerencia estado isolado de projetos em workspaces/<project_slug>/."""
 
     def __init__(self, root_dir: Path) -> None:

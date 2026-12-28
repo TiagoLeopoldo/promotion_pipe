@@ -10,6 +10,11 @@ from typing import Any, Sequence
 
 from automation.core.analytics_engine import AnalyticsEngine
 from automation.core.config import parse_workspace_mode, validate_project_slug
+from automation.core.content_engine import (
+    VALID_CONTENT_FORMATS,
+    VALID_MEDIA_LAYERS,
+    ContentProductionEngine,
+)
 from automation.core.contracts import (
     ActionClass,
     ConnectorName,
@@ -312,6 +317,119 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Filtro opcional de data final YYYY-MM-DD. Exemplo: 2026-12-31",
     )
 
+    p_cpsave = sub.add_parser(
+        "content-product-save",
+        help="Registra ou atualiza dossiê factual de produto antes de qualquer roteiro.",
+    )
+    p_cpsave.add_argument("--project-slug", required=True)
+    g_cpsave = p_cpsave.add_mutually_exclusive_group(required=True)
+    g_cpsave.add_argument(
+        "--payload-json",
+        default=None,
+        help='JSON do dossiê de produto. Exemplo: \'{"product_id": "x1", "model_name": "Ergo X1", "affiliate_url": "https://loja.com/x1"}\'',
+    )
+    g_cpsave.add_argument(
+        "--payload-file",
+        default=None,
+        help="Caminho relativo no workspace para JSON do produto. Exemplo: inputs/product_x1.json",
+    )
+
+    p_cpcreate = sub.add_parser(
+        "content-piece-create",
+        help="Cria peça de conteúdo (reels_short, carousel, threads_post) em draft com validação determinística.",
+    )
+    p_cpcreate.add_argument("--project-slug", required=True)
+    p_cpcreate.add_argument("--product-id", required=True)
+    p_cpcreate.add_argument("--format", required=True, choices=list(VALID_CONTENT_FORMATS))
+    g_cpcreate = p_cpcreate.add_mutually_exclusive_group(required=True)
+    g_cpcreate.add_argument(
+        "--payload-json",
+        default=None,
+        help='JSON da peça de conteúdo. Exemplo: \'{"title": "Review X1", "cta_text": "Link na bio", "conar_ai_disclosure": "Publicidade | IA"}\'',
+    )
+    g_cpcreate.add_argument(
+        "--payload-file",
+        default=None,
+        help="Caminho relativo no workspace para JSON da peça. Exemplo: inputs/reels_01.json",
+    )
+
+    p_cmreg = sub.add_parser(
+        "content-media-register",
+        help="Registra mídia confinada nas Camadas 1, 2 ou 3 com inspeção binária e SHA-256.",
+    )
+    p_cmreg.add_argument("--project-slug", required=True)
+    p_cmreg.add_argument("--piece-id", required=True)
+    p_cmreg.add_argument("--layer", required=True, choices=list(VALID_MEDIA_LAYERS))
+    p_cmreg.add_argument("--scene-index", type=int, default=None)
+    p_cmreg.add_argument(
+        "--relative-path",
+        required=True,
+        help="Caminho relativo confinado no workspace. Exemplo: media/scene_1.png",
+    )
+    g_cmreg = p_cmreg.add_mutually_exclusive_group(required=True)
+    g_cmreg.add_argument(
+        "--checklist-json",
+        default=None,
+        help='JSON de checklist da camada. Exemplo: \'{"product_fidelity": true}\'',
+    )
+    g_cmreg.add_argument(
+        "--checklist-file",
+        default=None,
+        help="Caminho relativo no workspace para JSON de checklist. Exemplo: inputs/checklist_l1.json",
+    )
+
+    p_cmrev = sub.add_parser(
+        "content-media-review",
+        help="Aprova ou rejeita camada de mídia (incrementando FinOps na rejeição).",
+    )
+    p_cmrev.add_argument("--project-slug", required=True)
+    p_cmrev.add_argument("--piece-id", required=True)
+    p_cmrev.add_argument("--media-id", required=True)
+    p_cmrev.add_argument("--decision", required=True, choices=["approved", "rejected"])
+    p_cmrev.add_argument(
+        "--reason",
+        default=None,
+        help="Motivo obrigatório em caso de rejeição. Exemplo: 'Cor do produto divergente do dossiê'",
+    )
+
+    p_cunb = sub.add_parser(
+        "content-scene-unblock",
+        help="Desbloqueia cena pausada ao atingir max_retries_per_scene com confirmação humana.",
+    )
+    p_cunb.add_argument("--project-slug", required=True)
+    p_cunb.add_argument("--piece-id", required=True)
+    p_cunb.add_argument("--scene-index", type=int, required=True)
+    p_cunb.add_argument("--operator-confirmed", action="store_true")
+    p_cunb.add_argument(
+        "--reason",
+        required=True,
+        help="Motivo auditável do desbloqueio humano. Exemplo: 'Prompt físico ajustado após revisão'",
+    )
+
+    p_cptr = sub.add_parser(
+        "content-piece-transition",
+        help="Transiciona estado da peça (draft -> approved | rejected, rejected -> draft).",
+    )
+    p_cptr.add_argument("--project-slug", required=True)
+    p_cptr.add_argument("--piece-id", required=True)
+    p_cptr.add_argument("--decision", required=True, choices=["approved", "rejected", "draft"])
+    p_cptr.add_argument(
+        "--reason",
+        default=None,
+        help="Motivo obrigatório ao rejeitar peça. Exemplo: 'Ajustar gancho dos primeiros 3 segundos'",
+    )
+
+    p_cpexp = sub.add_parser(
+        "content-piece-export",
+        help="Exporta pacote de produção determinístico (JSON + Markdown) em exports/content/.",
+    )
+    p_cpexp.add_argument("--project-slug", required=True)
+    p_cpexp.add_argument(
+        "--piece-id",
+        required=True,
+        help="ID da peça a exportar. Exemplo: reels_01",
+    )
+
     return parser
 
 
@@ -592,6 +710,70 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
             period_end=args.period_end,
         )
         return {"status": "ok", **report}
+
+    content = ContentProductionEngine(store, guard)
+
+    if args.command == "content-product-save":
+        slug = validate_project_slug(args.project_slug)
+        payload = _load_json_payload(store, slug, args.payload_json, args.payload_file)
+        product = content.save_product_dossier(slug, payload)
+        return {"status": "ok", "product": product}
+
+    if args.command == "content-piece-create":
+        slug = validate_project_slug(args.project_slug)
+        payload = _load_json_payload(store, slug, args.payload_json, args.payload_file)
+        piece = content.create_content_piece(slug, args.product_id, args.format, payload)
+        return {"status": "ok", "piece": piece}
+
+    if args.command == "content-media-register":
+        slug = validate_project_slug(args.project_slug)
+        checklist = _load_json_payload(store, slug, args.checklist_json, args.checklist_file)
+        media = content.register_media_layer(
+            project_slug=slug,
+            piece_id=args.piece_id,
+            layer=args.layer,
+            scene_index=args.scene_index,
+            relative_path=args.relative_path,
+            checklist=checklist,
+        )
+        return {"status": "ok", "media": media}
+
+    if args.command == "content-media-review":
+        slug = validate_project_slug(args.project_slug)
+        media = content.review_media_layer(
+            project_slug=slug,
+            piece_id=args.piece_id,
+            media_id=args.media_id,
+            decision=args.decision,
+            reason=args.reason,
+        )
+        return {"status": "ok", "media": media}
+
+    if args.command == "content-scene-unblock":
+        slug = validate_project_slug(args.project_slug)
+        scene = content.unblock_scene(
+            project_slug=slug,
+            piece_id=args.piece_id,
+            scene_index=args.scene_index,
+            operator_confirmed=args.operator_confirmed,
+            reason=args.reason,
+        )
+        return {"status": "ok", "scene": scene}
+
+    if args.command == "content-piece-transition":
+        slug = validate_project_slug(args.project_slug)
+        piece = content.transition_piece(
+            project_slug=slug,
+            piece_id=args.piece_id,
+            decision=args.decision,
+            reason=args.reason,
+        )
+        return {"status": "ok", "piece": piece}
+
+    if args.command == "content-piece-export":
+        slug = validate_project_slug(args.project_slug)
+        exported = content.export_piece(slug, args.piece_id)
+        return {"status": "ok", **exported}
 
     raise ValidationError(f"Subcomando desconhecido: {args.command}")
 

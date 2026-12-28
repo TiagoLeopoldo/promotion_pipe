@@ -115,6 +115,175 @@ def inspect_image_dimensions(file_path: Path) -> tuple[str, int, int]:
     return fmt, w, h
 
 
+def validate_vertical_9_16(width: int, height: int) -> None:
+    """Valida proporção vertical 9:16 (ex.: 1080x1920, 720x1280) com tolerância controlada."""
+    if width < 360 or height < 640:
+        raise ValidationError(
+            f"Resolução vertical insuficiente para 9:16: {width}x{height} (mínimo 360x640)."
+        )
+    ratio = width / height
+    expected = 9.0 / 16.0
+    if not (expected * 0.96 <= ratio <= expected * 1.04):
+        raise ValidationError(
+            f"Proporção inválida para 9:16: {width}x{height} (ratio={ratio:.4f}, esperado ~{expected:.4f})."
+        )
+
+
+def _iter_bmff_boxes(data: bytes, start: int, end: int) -> list[tuple[bytes, int, int]]:
+    boxes: list[tuple[bytes, int, int]] = []
+    pos = start
+    while pos + 8 <= end:
+        size = struct.unpack(">I", data[pos : pos + 4])[0]
+        box_type = data[pos + 4 : pos + 8]
+        header_len = 8
+        if size == 1:
+            if pos + 16 > end:
+                break
+            size = struct.unpack(">Q", data[pos + 8 : pos + 16])[0]
+            header_len = 16
+        elif size == 0:
+            size = end - pos
+        if size < header_len or pos + size > end:
+            raise ValidationError(f"Box ISO BMFF '{box_type!r}' malformado.")
+        boxes.append((box_type, pos + header_len, pos + size))
+        pos += size
+    return boxes
+
+
+def _inspect_mp4_mov(data: bytes) -> tuple[str, float]:
+    boxes = _iter_bmff_boxes(data, 0, len(data))
+    if not boxes or boxes[0][0] != b"ftyp":
+        raise ValidationError("Cabeçalho MP4/MOV inválido: box 'ftyp' ausente.")
+    ftyp_start, ftyp_end = boxes[0][1], boxes[0][2]
+    major_brand = data[ftyp_start : ftyp_start + 4] if ftyp_end - ftyp_start >= 4 else b""
+    fmt = "MOV" if major_brand == b"qt  " else "MP4"
+
+    moov_range = next(((s, e) for t, s, e in boxes if t == b"moov"), None)
+    if moov_range is None:
+        raise ValidationError("Box 'moov' ausente no arquivo MP4/MOV.")
+    moov_boxes = _iter_bmff_boxes(data, moov_range[0], moov_range[1])
+    mvhd_range = next(((s, e) for t, s, e in moov_boxes if t == b"mvhd"), None)
+    if mvhd_range is None:
+        raise ValidationError("Box 'mvhd' ausente dentro de 'moov'.")
+
+    mvhd_data = data[mvhd_range[0] : mvhd_range[1]]
+    if len(mvhd_data) < 20:
+        raise ValidationError("Box 'mvhd' truncado.")
+    version = mvhd_data[0]
+    if version == 0:
+        timescale, duration = struct.unpack(">II", mvhd_data[12:20])
+    elif version == 1:
+        if len(mvhd_data) < 32:
+            raise ValidationError("Box 'mvhd' v1 truncado.")
+        timescale, duration = struct.unpack(">IQ", mvhd_data[20:32])
+    else:
+        raise ValidationError(f"Versão 'mvhd' não suportada: {version}.")
+
+    if timescale <= 0:
+        raise ValidationError("Timescale inválido (<= 0) em 'mvhd'.")
+    return fmt, float(duration) / float(timescale)
+
+
+def _read_ebml_id(data: bytes, pos: int) -> tuple[bytes, int]:
+    if pos >= len(data):
+        raise ValidationError("EBML ID truncado.")
+    first = data[pos]
+    for width, mask in ((1, 0x80), (2, 0x40), (3, 0x20), (4, 0x10)):
+        if first & mask:
+            if pos + width > len(data):
+                raise ValidationError("EBML ID incompleto.")
+            return data[pos : pos + width], pos + width
+    raise ValidationError("EBML ID inválido.")
+
+
+def _read_ebml_size(data: bytes, pos: int) -> tuple[int, int]:
+    if pos >= len(data):
+        raise ValidationError("EBML size truncado.")
+    first = data[pos]
+    for width in range(1, 9):
+        mask = 1 << (8 - width)
+        if first & mask:
+            if pos + width > len(data):
+                raise ValidationError("EBML size incompleto.")
+            val = first & (mask - 1)
+            for idx in range(1, width):
+                val = (val << 8) | data[pos + idx]
+            return val, pos + width
+    raise ValidationError("EBML size inválido.")
+
+
+def _inspect_webm(data: bytes) -> float:
+    if len(data) < 12 or data[:4] != b"\x1a\x45\xdf\xa3":
+        raise ValidationError("Cabeçalho WEBM/EBML inválido.")
+    pos = 0
+    segment_range: tuple[int, int] | None = None
+    while pos < len(data):
+        elem_id, next_pos = _read_ebml_id(data, pos)
+        elem_size, data_start = _read_ebml_size(data, next_pos)
+        data_end = min(len(data), data_start + elem_size)
+        if elem_id == b"\x18\x53\x80\x67":
+            segment_range = (data_start, data_end)
+            break
+        pos = data_end
+
+    if segment_range is None:
+        raise ValidationError("Segmento WEBM (0x18538067) não encontrado.")
+
+    pos, seg_end = segment_range
+    info_range: tuple[int, int] | None = None
+    while pos < seg_end:
+        elem_id, next_pos = _read_ebml_id(data, pos)
+        elem_size, data_start = _read_ebml_size(data, next_pos)
+        data_end = min(seg_end, data_start + elem_size)
+        if elem_id == b"\x15\x49\xa9\x66":
+            info_range = (data_start, data_end)
+            break
+        pos = data_end
+
+    if info_range is None:
+        raise ValidationError("Bloco Info WEBM (0x1549A966) não encontrado.")
+
+    timestamp_scale = 1_000_000
+    duration_ticks: float | None = None
+    pos, info_end = info_range
+    while pos < info_end:
+        elem_id, next_pos = _read_ebml_id(data, pos)
+        elem_size, data_start = _read_ebml_size(data, next_pos)
+        data_end = min(info_end, data_start + elem_size)
+        payload = data[data_start:data_end]
+        if elem_id == b"\x2a\xd7\xb1" and 1 <= len(payload) <= 8:
+            timestamp_scale = int.from_bytes(payload, "big")
+        elif elem_id == b"\x44\x89":
+            if len(payload) == 8:
+                duration_ticks = struct.unpack(">d", payload)[0]
+            elif len(payload) == 4:
+                duration_ticks = struct.unpack(">f", payload)[0]
+            else:
+                raise ValidationError("Campo Duration WEBM com tamanho inválido.")
+        pos = data_end
+
+    if duration_ticks is None or duration_ticks <= 0 or timestamp_scale <= 0:
+        raise ValidationError("Duração WEBM ausente ou inválida.")
+    return (float(duration_ticks) * float(timestamp_scale)) / 1_000_000_000.0
+
+
+def inspect_video_duration(file_path: Path) -> tuple[str, float]:
+    """Lê formato ('MP4'|'MOV'|'WEBM') e duração em segundos em stdlib pura."""
+    if not file_path.is_file():
+        raise ValidationError(f"Arquivo de vídeo inexistente: {file_path}")
+    data = file_path.read_bytes()
+    if len(data) >= 8 and data[4:8] == b"ftyp":
+        fmt, duration_sec = _inspect_mp4_mov(data)
+    elif len(data) >= 4 and data[:4] == b"\x1a\x45\xdf\xa3":
+        fmt = "WEBM"
+        duration_sec = _inspect_webm(data)
+    else:
+        raise ValidationError(f"Formato de vídeo não suportado em '{file_path.name}'.")
+    if duration_sec <= 0:
+        raise ValidationError(f"Duração de vídeo inválida ({duration_sec}) em '{file_path.name}'.")
+    return fmt, round(duration_sec, 4)
+
+
 def validate_asset_geometry(asset_type: str, width: int, height: int) -> None:
     """Valida dimensões mínimas e faixa de proporção width/height por tipo de ativo."""
     ratio = width / height
