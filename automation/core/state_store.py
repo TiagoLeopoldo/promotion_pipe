@@ -157,6 +157,48 @@ class StateStore:
                         updated_at TEXT NOT NULL,
                         PRIMARY KEY (project_slug, asset_type)
                     );
+
+                    CREATE TABLE IF NOT EXISTS social_metric_snapshots (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        project_slug TEXT NOT NULL,
+                        channel TEXT NOT NULL,
+                        account_id TEXT NOT NULL,
+                        period_start TEXT NOT NULL,
+                        period_end TEXT NOT NULL,
+                        reach INTEGER NOT NULL,
+                        impressions INTEGER NOT NULL,
+                        views INTEGER NOT NULL,
+                        retention_pct REAL NOT NULL,
+                        bio_link_clicks INTEGER NOT NULL,
+                        engagement INTEGER NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS marketplace_imports (
+                        import_id TEXT PRIMARY KEY,
+                        project_slug TEXT NOT NULL,
+                        marketplace TEXT NOT NULL,
+                        source_relpath TEXT NOT NULL,
+                        file_sha256 TEXT NOT NULL,
+                        row_count INTEGER NOT NULL,
+                        totals_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        UNIQUE(project_slug, file_sha256)
+                    );
+
+                    CREATE TABLE IF NOT EXISTS marketplace_metrics (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        import_id TEXT NOT NULL,
+                        project_slug TEXT NOT NULL,
+                        marketplace TEXT NOT NULL,
+                        metric_date TEXT,
+                        program TEXT,
+                        clicks INTEGER NOT NULL,
+                        orders INTEGER NOT NULL,
+                        gross_revenue REAL NOT NULL,
+                        net_commission REAL NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
                     """
                 )
                 conn.execute(
@@ -482,6 +524,48 @@ class StateStore:
                         rejection_reason TEXT,
                         updated_at TEXT NOT NULL,
                         PRIMARY KEY (project_slug, asset_type)
+                    );
+
+                    CREATE TABLE IF NOT EXISTS social_metric_snapshots (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        project_slug TEXT NOT NULL,
+                        channel TEXT NOT NULL,
+                        account_id TEXT NOT NULL,
+                        period_start TEXT NOT NULL,
+                        period_end TEXT NOT NULL,
+                        reach INTEGER NOT NULL,
+                        impressions INTEGER NOT NULL,
+                        views INTEGER NOT NULL,
+                        retention_pct REAL NOT NULL,
+                        bio_link_clicks INTEGER NOT NULL,
+                        engagement INTEGER NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS marketplace_imports (
+                        import_id TEXT PRIMARY KEY,
+                        project_slug TEXT NOT NULL,
+                        marketplace TEXT NOT NULL,
+                        source_relpath TEXT NOT NULL,
+                        file_sha256 TEXT NOT NULL,
+                        row_count INTEGER NOT NULL,
+                        totals_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        UNIQUE(project_slug, file_sha256)
+                    );
+
+                    CREATE TABLE IF NOT EXISTS marketplace_metrics (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        import_id TEXT NOT NULL,
+                        project_slug TEXT NOT NULL,
+                        marketplace TEXT NOT NULL,
+                        metric_date TEXT,
+                        program TEXT,
+                        clicks INTEGER NOT NULL,
+                        orders INTEGER NOT NULL,
+                        gross_revenue REAL NOT NULL,
+                        net_commission REAL NOT NULL,
+                        created_at TEXT NOT NULL
                     );
                     """
                 )
@@ -1102,3 +1186,308 @@ class StateStore:
             "plan": plan,
             "updated_at": now,
         }
+
+    def _ensure_analytics_schema(self, db_path: Path) -> None:
+        """Cria tabelas de analytics de forma idempotente para workspaces existentes."""
+        with self._connect(db_path) as conn:
+            with conn:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS social_metric_snapshots (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        project_slug TEXT NOT NULL,
+                        channel TEXT NOT NULL,
+                        account_id TEXT NOT NULL,
+                        period_start TEXT NOT NULL,
+                        period_end TEXT NOT NULL,
+                        reach INTEGER NOT NULL,
+                        impressions INTEGER NOT NULL,
+                        views INTEGER NOT NULL,
+                        retention_pct REAL NOT NULL,
+                        bio_link_clicks INTEGER NOT NULL,
+                        engagement INTEGER NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS marketplace_imports (
+                        import_id TEXT PRIMARY KEY,
+                        project_slug TEXT NOT NULL,
+                        marketplace TEXT NOT NULL,
+                        source_relpath TEXT NOT NULL,
+                        file_sha256 TEXT NOT NULL,
+                        row_count INTEGER NOT NULL,
+                        totals_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        UNIQUE(project_slug, file_sha256)
+                    );
+
+                    CREATE TABLE IF NOT EXISTS marketplace_metrics (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        import_id TEXT NOT NULL,
+                        project_slug TEXT NOT NULL,
+                        marketplace TEXT NOT NULL,
+                        metric_date TEXT,
+                        program TEXT,
+                        clicks INTEGER NOT NULL,
+                        orders INTEGER NOT NULL,
+                        gross_revenue REAL NOT NULL,
+                        net_commission REAL NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+                    """
+                )
+
+    def save_social_snapshot(
+        self,
+        *,
+        project_slug: str,
+        channel: str,
+        account_id: str,
+        period_start: str,
+        period_end: str,
+        reach: int,
+        impressions: int,
+        views: int,
+        retention_pct: float,
+        bio_link_clicks: int,
+        engagement: int,
+    ) -> dict[str, Any]:
+        db_path = self._db_path(project_slug)
+        self._ensure_analytics_schema(db_path)
+        now = _utc_now_iso()
+        with self._connect(db_path) as conn:
+            with conn:
+                cur = conn.execute(
+                    """
+                    INSERT INTO social_metric_snapshots (
+                        project_slug, channel, account_id, period_start, period_end,
+                        reach, impressions, views, retention_pct, bio_link_clicks,
+                        engagement, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        project_slug,
+                        channel,
+                        account_id,
+                        period_start,
+                        period_end,
+                        reach,
+                        impressions,
+                        views,
+                        retention_pct,
+                        bio_link_clicks,
+                        engagement,
+                        now,
+                    ),
+                )
+                snapshot_id = int(cur.lastrowid)
+                conn.execute(
+                    """
+                    INSERT INTO audit_log (project_slug, event_type, details_json, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        project_slug,
+                        "SOCIAL_SNAPSHOT_INGESTED",
+                        json.dumps(
+                            {
+                                "snapshot_id": snapshot_id,
+                                "channel": channel,
+                                "account_id": account_id,
+                                "period_start": period_start,
+                                "period_end": period_end,
+                            },
+                            ensure_ascii=False,
+                        ),
+                        now,
+                    ),
+                )
+        return {
+            "id": snapshot_id,
+            "project_slug": project_slug,
+            "channel": channel,
+            "account_id": account_id,
+            "period_start": period_start,
+            "period_end": period_end,
+            "reach": reach,
+            "impressions": impressions,
+            "views": views,
+            "retention_pct": retention_pct,
+            "bio_link_clicks": bio_link_clicks,
+            "engagement": engagement,
+            "created_at": now,
+        }
+
+    def list_social_snapshots(
+        self,
+        project_slug: str,
+        period_start: str | None = None,
+        period_end: str | None = None,
+    ) -> list[dict[str, Any]]:
+        db_path = self._db_path(project_slug)
+        self._ensure_analytics_schema(db_path)
+        clauses = ["project_slug = ?"]
+        params: list[Any] = [project_slug]
+        if period_start is not None:
+            clauses.append("period_start >= ?")
+            params.append(period_start)
+        if period_end is not None:
+            clauses.append("period_end <= ?")
+            params.append(period_end)
+        where_sql = " AND ".join(clauses)
+        with self._connect(db_path) as conn:
+            rows = conn.execute(
+                f"""
+                SELECT id, project_slug, channel, account_id, period_start, period_end,
+                       reach, impressions, views, retention_pct, bio_link_clicks,
+                       engagement, created_at
+                FROM social_metric_snapshots
+                WHERE {where_sql}
+                ORDER BY period_start ASC, id ASC
+                """,
+                params,
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def has_marketplace_import_sha256(self, project_slug: str, file_sha256: str) -> bool:
+        db_path = self._db_path(project_slug)
+        self._ensure_analytics_schema(db_path)
+        with self._connect(db_path) as conn:
+            row = conn.execute(
+                """
+                SELECT 1 FROM marketplace_imports
+                WHERE project_slug = ? AND file_sha256 = ?
+                """,
+                (project_slug, file_sha256),
+            ).fetchone()
+        return row is not None
+
+    def save_marketplace_import(
+        self,
+        *,
+        import_id: str,
+        project_slug: str,
+        marketplace: str,
+        source_relpath: str,
+        file_sha256: str,
+        rows: list[dict[str, Any]],
+        totals: dict[str, Any],
+    ) -> dict[str, Any]:
+        db_path = self._db_path(project_slug)
+        self._ensure_analytics_schema(db_path)
+        now = _utc_now_iso()
+        try:
+            with self._connect(db_path) as conn:
+                with conn:
+                    conn.execute(
+                        """
+                        INSERT INTO marketplace_imports (
+                            import_id, project_slug, marketplace, source_relpath,
+                            file_sha256, row_count, totals_json, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            import_id,
+                            project_slug,
+                            marketplace,
+                            source_relpath,
+                            file_sha256,
+                            len(rows),
+                            json.dumps(totals, ensure_ascii=False),
+                            now,
+                        ),
+                    )
+                    conn.executemany(
+                        """
+                        INSERT INTO marketplace_metrics (
+                            import_id, project_slug, marketplace, metric_date,
+                            program, clicks, orders, gross_revenue, net_commission,
+                            created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        [
+                            (
+                                import_id,
+                                project_slug,
+                                marketplace,
+                                r.get("metric_date"),
+                                r.get("program"),
+                                r["clicks"],
+                                r["orders"],
+                                r["gross_revenue"],
+                                r["net_commission"],
+                                now,
+                            )
+                            for r in rows
+                        ],
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO audit_log (project_slug, event_type, details_json, created_at)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (
+                            project_slug,
+                            "MARKETPLACE_REPORT_IMPORTED",
+                            json.dumps(
+                                {
+                                    "import_id": import_id,
+                                    "marketplace": marketplace,
+                                    "source_relpath": source_relpath,
+                                    "file_sha256": file_sha256,
+                                    "row_count": len(rows),
+                                    "totals": totals,
+                                },
+                                ensure_ascii=False,
+                            ),
+                            now,
+                        ),
+                    )
+        except sqlite3.IntegrityError as exc:
+            raise ValidationError(
+                f"Arquivo já importado anteriormente (file_sha256={file_sha256}).",
+                code="DUPLICATE_IMPORT",
+                details={"file_sha256": file_sha256},
+            ) from exc
+        return {
+            "import_id": import_id,
+            "project_slug": project_slug,
+            "marketplace": marketplace,
+            "source_relpath": source_relpath,
+            "file_sha256": file_sha256,
+            "row_count": len(rows),
+            "totals": totals,
+            "created_at": now,
+        }
+
+    def list_marketplace_metrics(
+        self,
+        project_slug: str,
+        period_start: str | None = None,
+        period_end: str | None = None,
+    ) -> list[dict[str, Any]]:
+        db_path = self._db_path(project_slug)
+        self._ensure_analytics_schema(db_path)
+        clauses = ["project_slug = ?"]
+        params: list[Any] = [project_slug]
+        if period_start is not None or period_end is not None:
+            clauses.append("metric_date IS NOT NULL")
+        if period_start is not None:
+            clauses.append("metric_date >= ?")
+            params.append(period_start)
+        if period_end is not None:
+            clauses.append("metric_date <= ?")
+            params.append(period_end)
+        where_sql = " AND ".join(clauses)
+        with self._connect(db_path) as conn:
+            rows = conn.execute(
+                f"""
+                SELECT id, import_id, project_slug, marketplace, metric_date, program,
+                       clicks, orders, gross_revenue, net_commission, created_at
+                FROM marketplace_metrics
+                WHERE {where_sql}
+                ORDER BY id ASC
+                """,
+                params,
+            ).fetchall()
+        return [dict(r) for r in rows]

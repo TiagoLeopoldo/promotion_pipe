@@ -18,6 +18,7 @@ Construir a página estática de links para Cloudflare Pages e preparar o setup 
 4. Após deploy real aprovado via HITL no `/opt/hatch/bin/cloudflare`, registrar URL publicada e confirmar etapa:
    `cd ~/workspace/promotion_pipe && python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe pages-register-url --project-slug <slug> --published-url https://<site>.pages.dev`
    `cd ~/workspace/promotion_pipe && python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe channels-confirm --project-slug <slug> --channel cloudflare_pages --step-key deploy --status applied --evidence-ids <ev_id>`
+   - **Fallback oficial (Direct Upload)**: Se `/opt/hatch/bin/cloudflare` não possuir os escopos `page.read`/`page.write`, realizar o upload manual do bundle (`workspaces/<slug>/deploy/cloudflare_pages/`) via **Direct Upload** no painel da Cloudflare Pages e manter obrigatoriamente o registro via `pages-register-url` e `channels-confirm`.
 5. Planejar canais (`instagram` em `sensitive_write`; `facebook` e `threads` em `read` + checklist; `whatsapp` em kit guiado):
    `cd ~/workspace/promotion_pipe && python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe channels-plan --project-slug <slug> --channel <instagram|facebook|threads|whatsapp> ...`
 6. Confirmar aplicação/execução manual de cada canal:

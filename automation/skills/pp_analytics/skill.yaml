@@ -1,0 +1,5 @@
+name: pp_analytics
+title: Analytics e Observabilidade (KPIs e Termômetro 30/60/90)
+description: Ingestão determinística de métricas sociais, importação CSV/JSON de marketplaces de afiliação, cálculo de KPIs, termômetro de metas 30/60/90 dias e recomendações consultivas somente leitura.
+category: Work and knowledge
+include_in_prompt: false

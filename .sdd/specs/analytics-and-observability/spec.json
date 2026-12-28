@@ -1,0 +1,22 @@
+{
+  "feature_name": "analytics-and-observability",
+  "created_at": "2026-12-28T00:25:41-03:00",
+  "updated_at": "2026-12-28T10:49:57-03:00",
+  "language": "pt",
+  "phase": "completed",
+  "approvals": {
+    "requirements": {
+      "generated": true,
+      "approved": true
+    },
+    "design": {
+      "generated": true,
+      "approved": true
+    },
+    "tasks": {
+      "generated": true,
+      "approved": true
+    }
+  },
+  "ready_for_implementation": true
+}

@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 from typing import Any, Sequence
 
+from automation.core.analytics_engine import AnalyticsEngine
 from automation.core.config import parse_workspace_mode, validate_project_slug
 from automation.core.contracts import (
     ActionClass,
@@ -245,6 +246,70 @@ def _build_parser() -> argparse.ArgumentParser:
         "--evidence-ids",
         required=True,
         help="Lista CSV de IDs de evidência. Exemplo: ev_deploy_1,ev_url_1",
+    )
+
+    p_aing = sub.add_parser(
+        "analytics-ingest-social",
+        help="Ingere snapshot de métricas sociais (instagram, facebook_cli, threads) via ActionClass.READ.",
+    )
+    p_aing.add_argument("--project-slug", required=True)
+    p_aing.add_argument(
+        "--channel",
+        required=True,
+        choices=["instagram", "facebook_cli", "threads"],
+    )
+    p_aing.add_argument("--account-id", required=True)
+    p_aing.add_argument(
+        "--period-start",
+        required=True,
+        help="Data inicial estrita YYYY-MM-DD. Exemplo: 2026-12-01",
+    )
+    p_aing.add_argument(
+        "--period-end",
+        required=True,
+        help="Data final estrita YYYY-MM-DD. Exemplo: 2026-12-07",
+    )
+    g_metrics = p_aing.add_mutually_exclusive_group(required=True)
+    g_metrics.add_argument(
+        "--metrics-json",
+        help='Objeto JSON de métricas sociais. Exemplo: \'{"reach": 1200, "impressions": 2500, "views": 1800, "retention_pct": 42.5, "bio_link_clicks": 75, "engagement": 190}\'',
+    )
+    g_metrics.add_argument(
+        "--metrics-file",
+        help="Caminho relativo ao workspace contendo o JSON de métricas. Exemplo: exports/social_metrics.json",
+    )
+
+    p_aimp = sub.add_parser(
+        "analytics-import-marketplace",
+        help="Importa relatório CSV ou JSON de marketplace confinado ao workspace (com SHA-256 anti-duplicação).",
+    )
+    p_aimp.add_argument("--project-slug", required=True)
+    p_aimp.add_argument("--marketplace", required=True)
+    p_aimp.add_argument(
+        "--file-path",
+        required=True,
+        help="Caminho relativo ao workspace do arquivo CSV ou JSON. Exemplo: imports/amazon_dec.csv",
+    )
+
+    p_arep = sub.add_parser(
+        "analytics-report",
+        help="Consolida KPIs, avalia termômetro 30/60/90 dias e exporta relatório consultivo JSON e Markdown.",
+    )
+    p_arep.add_argument("--project-slug", required=True)
+    p_arep.add_argument(
+        "--horizon",
+        required=True,
+        choices=["30_days", "60_days", "90_days"],
+    )
+    p_arep.add_argument(
+        "--period-start",
+        default=None,
+        help="Filtro opcional de data inicial YYYY-MM-DD. Exemplo: 2026-12-01",
+    )
+    p_arep.add_argument(
+        "--period-end",
+        default=None,
+        help="Filtro opcional de data final YYYY-MM-DD. Exemplo: 2026-12-31",
     )
 
     return parser
@@ -493,6 +558,40 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
             _parse_csv(args.evidence_ids),
         )
         return {"status": confirmed["status"], "record": confirmed}
+
+    analytics = AnalyticsEngine(store, guard)
+
+    if args.command == "analytics-ingest-social":
+        slug = validate_project_slug(args.project_slug)
+        metrics = _load_json_payload(store, slug, args.metrics_json, args.metrics_file)
+        snapshot = analytics.ingest_social_snapshot(
+            project_slug=slug,
+            channel=args.channel,
+            account_id=args.account_id,
+            period_start=args.period_start,
+            period_end=args.period_end,
+            metrics=metrics,
+        )
+        return {"status": "ok", "snapshot": snapshot}
+
+    if args.command == "analytics-import-marketplace":
+        slug = validate_project_slug(args.project_slug)
+        imported = analytics.import_marketplace_report(
+            project_slug=slug,
+            marketplace=args.marketplace,
+            file_path=args.file_path,
+        )
+        return {"status": "ok", "import": imported}
+
+    if args.command == "analytics-report":
+        slug = validate_project_slug(args.project_slug)
+        report = analytics.generate_report(
+            project_slug=slug,
+            horizon=args.horizon,
+            period_start=args.period_start,
+            period_end=args.period_end,
+        )
+        return {"status": "ok", **report}
 
     raise ValidationError(f"Subcomando desconhecido: {args.command}")
 
