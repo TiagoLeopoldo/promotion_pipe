@@ -741,6 +741,7 @@ class StateStore:
             project_slug=old_binding.project_slug,
             mode=new_mode,
             connector_accounts=old_binding.connector_accounts,
+            cloudflare_pages_project_name=old_binding.cloudflare_pages_project_name,
         )
         new_raw = json.dumps(new_binding.to_dict(), indent=2, ensure_ascii=False) + "\n"
 
@@ -791,3 +792,313 @@ class StateStore:
             raise
 
         return new_binding
+
+    def _ensure_infra_schema(self, db_path: Path) -> None:
+        """Migração idempotente das tabelas de Feature 3 em workspaces existentes."""
+        with self._connect(db_path) as conn:
+            with conn:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS channel_states (
+                        project_slug TEXT NOT NULL,
+                        channel TEXT NOT NULL,
+                        step_key TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        evidence_ids_json TEXT NOT NULL,
+                        plan_json TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (project_slug, channel, step_key)
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS published_endpoints (
+                        project_slug TEXT NOT NULL,
+                        endpoint_type TEXT NOT NULL,
+                        url TEXT NOT NULL,
+                        bundle_sha256 TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (project_slug, endpoint_type)
+                    )
+                    """
+                )
+
+    def bind_cloudflare_pages(
+        self, project_slug: str, pages_project_name: str
+    ) -> ProjectBinding:
+        """Vincula ou atualiza cloudflare_pages_project_name em config.json e audita no audit_log."""
+        ws_dir = self.workspace_dir(project_slug)
+        config_path = resolve_confined_path(ws_dir, "config.json")
+        old_binding = self.load_binding(project_slug)
+        old_raw = config_path.read_text(encoding="utf-8")
+        new_binding = ProjectBinding(
+            project_slug=old_binding.project_slug,
+            mode=old_binding.mode,
+            connector_accounts=old_binding.connector_accounts,
+            cloudflare_pages_project_name=pages_project_name,
+        )
+        new_raw = json.dumps(new_binding.to_dict(), indent=2, ensure_ascii=False) + "\n"
+
+        fd, tmp_name = tempfile.mkstemp(dir=ws_dir, prefix=".config_", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(new_raw)
+            os.replace(tmp_name, config_path)
+        except Exception:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+            raise
+
+        db_path = self._db_path(project_slug)
+        now = _utc_now_iso()
+        try:
+            with self._connect(db_path) as conn:
+                with conn:
+                    conn.execute(
+                        """
+                        INSERT INTO audit_log (project_slug, event_type, details_json, created_at)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (
+                            project_slug,
+                            "CLOUDFLARE_PAGES_BOUND",
+                            json.dumps(
+                                {
+                                    "previous_pages_project_name": old_binding.cloudflare_pages_project_name,
+                                    "cloudflare_pages_project_name": pages_project_name,
+                                },
+                                ensure_ascii=False,
+                            ),
+                            now,
+                        ),
+                    )
+        except Exception:
+            config_path.write_text(old_raw, encoding="utf-8", newline="\n")
+            raise
+
+        return new_binding
+
+    def save_published_endpoint(
+        self,
+        *,
+        project_slug: str,
+        endpoint_type: str,
+        url: str,
+        bundle_sha256: str,
+    ) -> dict[str, Any]:
+        db_path = self._db_path(project_slug)
+        self._ensure_infra_schema(db_path)
+        now = _utc_now_iso()
+        with self._connect(db_path) as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO published_endpoints (
+                        project_slug, endpoint_type, url, bundle_sha256, updated_at
+                    ) VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(project_slug, endpoint_type) DO UPDATE SET
+                        url = excluded.url,
+                        bundle_sha256 = excluded.bundle_sha256,
+                        updated_at = excluded.updated_at
+                    """,
+                    (project_slug, endpoint_type, url, bundle_sha256, now),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO audit_log (project_slug, event_type, details_json, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        project_slug,
+                        "PUBLISHED_URL_REGISTERED",
+                        json.dumps(
+                            {
+                                "endpoint_type": endpoint_type,
+                                "url": url,
+                                "bundle_sha256": bundle_sha256,
+                            },
+                            ensure_ascii=False,
+                        ),
+                        now,
+                    ),
+                )
+        return {
+            "project_slug": project_slug,
+            "endpoint_type": endpoint_type,
+            "url": url,
+            "bundle_sha256": bundle_sha256,
+            "updated_at": now,
+        }
+
+    def get_published_endpoint(
+        self, project_slug: str, endpoint_type: str
+    ) -> dict[str, Any] | None:
+        db_path = self._db_path(project_slug)
+        self._ensure_infra_schema(db_path)
+        with self._connect(db_path) as conn:
+            row = conn.execute(
+                """
+                SELECT project_slug, endpoint_type, url, bundle_sha256, updated_at
+                FROM published_endpoints
+                WHERE project_slug = ? AND endpoint_type = ?
+                """,
+                (project_slug, endpoint_type),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "project_slug": row["project_slug"],
+            "endpoint_type": row["endpoint_type"],
+            "url": row["url"],
+            "bundle_sha256": row["bundle_sha256"],
+            "updated_at": row["updated_at"],
+        }
+
+    def get_channel_state(
+        self, project_slug: str, channel: str, step_key: str
+    ) -> dict[str, Any] | None:
+        db_path = self._db_path(project_slug)
+        self._ensure_infra_schema(db_path)
+        with self._connect(db_path) as conn:
+            row = conn.execute(
+                """
+                SELECT project_slug, channel, step_key, status,
+                       evidence_ids_json, plan_json, updated_at
+                FROM channel_states
+                WHERE project_slug = ? AND channel = ? AND step_key = ?
+                """,
+                (project_slug, channel, step_key),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "project_slug": row["project_slug"],
+            "channel": row["channel"],
+            "step_key": row["step_key"],
+            "status": row["status"],
+            "evidence_ids": json.loads(row["evidence_ids_json"]),
+            "plan": json.loads(row["plan_json"]),
+            "updated_at": row["updated_at"],
+        }
+
+    def list_channel_states(self, project_slug: str) -> list[dict[str, Any]]:
+        db_path = self._db_path(project_slug)
+        self._ensure_infra_schema(db_path)
+        with self._connect(db_path) as conn:
+            rows = conn.execute(
+                """
+                SELECT project_slug, channel, step_key, status,
+                       evidence_ids_json, plan_json, updated_at
+                FROM channel_states
+                WHERE project_slug = ?
+                ORDER BY channel ASC, step_key ASC
+                """,
+                (project_slug,),
+            ).fetchall()
+        return [
+            {
+                "project_slug": r["project_slug"],
+                "channel": r["channel"],
+                "step_key": r["step_key"],
+                "status": r["status"],
+                "evidence_ids": json.loads(r["evidence_ids_json"]),
+                "plan": json.loads(r["plan_json"]),
+                "updated_at": r["updated_at"],
+            }
+            for r in rows
+        ]
+
+    def upsert_channel_state(
+        self,
+        *,
+        project_slug: str,
+        channel: str,
+        step_key: str,
+        status: str,
+        evidence_ids: tuple[str, ...],
+        plan: dict[str, Any],
+    ) -> dict[str, Any]:
+        valid_channels = {"cloudflare_pages", "instagram", "facebook", "threads", "whatsapp"}
+        valid_statuses = {"pending", "planned", "applied", "manual_confirmed"}
+        if channel not in valid_channels:
+            raise ValidationError(f"Canal inválido: '{channel}'.")
+        if status not in valid_statuses:
+            raise ValidationError(f"Status de canal inválido: '{status}'.")
+
+        clean_evidences = [str(ev).strip() for ev in evidence_ids if str(ev).strip()]
+        if status in ("applied", "manual_confirmed") and not clean_evidences:
+            raise ValidationError(
+                f"Transição para '{status}' exige evidence_ids não vazio."
+            )
+
+        existing = self.get_channel_state(project_slug, channel, step_key)
+        current_status = existing["status"] if existing is not None else "pending"
+        allowed_transitions: dict[str, set[str]] = {
+            "pending": {"planned"},
+            "planned": {"planned", "applied", "manual_confirmed"},
+            "applied": {"planned"},
+            "manual_confirmed": {"planned"},
+        }
+        if status not in allowed_transitions.get(current_status, set()):
+            raise ValidationError(
+                f"Transição inválida para {channel}/{step_key}: '{current_status}' -> '{status}'."
+            )
+
+        db_path = self._db_path(project_slug)
+        self._ensure_infra_schema(db_path)
+        now = _utc_now_iso()
+        with self._connect(db_path) as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO channel_states (
+                        project_slug, channel, step_key, status,
+                        evidence_ids_json, plan_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(project_slug, channel, step_key) DO UPDATE SET
+                        status = excluded.status,
+                        evidence_ids_json = excluded.evidence_ids_json,
+                        plan_json = excluded.plan_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        project_slug,
+                        channel,
+                        step_key,
+                        status,
+                        json.dumps(clean_evidences, ensure_ascii=False),
+                        json.dumps(plan, ensure_ascii=False),
+                        now,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO audit_log (project_slug, event_type, details_json, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        project_slug,
+                        "CHANNEL_STATE_UPDATED",
+                        json.dumps(
+                            {
+                                "channel": channel,
+                                "step_key": step_key,
+                                "from_status": current_status,
+                                "to_status": status,
+                                "evidence_ids": clean_evidences,
+                            },
+                            ensure_ascii=False,
+                        ),
+                        now,
+                    ),
+                )
+        return {
+            "project_slug": project_slug,
+            "channel": channel,
+            "step_key": step_key,
+            "status": status,
+            "evidence_ids": clean_evidences,
+            "plan": plan,
+            "updated_at": now,
+        }

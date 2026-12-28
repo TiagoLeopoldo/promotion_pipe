@@ -1,0 +1,5 @@
+name: pp_infra_channels
+title: Promotion Pipe Infra and Channels
+description: Gera bundle estático Cloudflare Pages, planos de deploy governados e setup semiautomático/guiado dos canais Instagram, Facebook, Threads e WhatsApp.
+category: "Work and knowledge"
+include_in_prompt: false

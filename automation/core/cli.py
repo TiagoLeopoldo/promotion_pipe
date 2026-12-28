@@ -17,6 +17,7 @@ from automation.core.contracts import (
     PromotionPipeError,
     ValidationError,
 )
+from automation.core.infra_channels_engine import InfraChannelsEngine
 from automation.core.integrity import build_manifest, verify_integrity
 from automation.core.media_inspect import VALID_ASSET_TYPES, VisualAssetManager
 from automation.core.security_guard import DEFAULT_CONSENT_TTL_MINUTES, SecurityGuard
@@ -151,7 +152,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_vreg = sub.add_parser("visual-asset-register", help="Registra imagem gerada em assets/ com validação binária.")
     p_vreg.add_argument("--project-slug", required=True)
     p_vreg.add_argument("--asset-type", required=True, choices=list(VALID_ASSET_TYPES))
-    p_vreg.add_argument("--relative-path", required=True)
+    p_vreg.add_argument(
+        "--relative-path",
+        required=True,
+        help="Caminho relativo à pasta assets/ do workspace (ex.: avatar_test.png, e não assets/avatar_test.png).",
+    )
 
     p_vrev = sub.add_parser("visual-asset-review", help="Aprova ou rejeita artefato visual gerado.")
     p_vrev.add_argument("--project-slug", required=True)
@@ -163,12 +168,91 @@ def _build_parser() -> argparse.ArgumentParser:
     p_trans.add_argument("--project-slug", required=True)
     p_trans.add_argument("--operator-confirmed", action="store_true")
 
+    p_bind = sub.add_parser("infra-bind-pages", help="Vincula ou atualiza cloudflare_pages_project_name (RN-SEC-04).")
+    p_bind.add_argument("--project-slug", required=True)
+    p_bind.add_argument(
+        "--pages-project-name",
+        required=True,
+        help="Nome do projeto Cloudflare Pages (minúsculas, números e hífen). Exemplo: ergo-links",
+    )
+
+    p_bundle = sub.add_parser("pages-build-bundle", help="Gera bundle estático HTML5/CSS para Cloudflare Pages.")
+    p_bundle.add_argument("--project-slug", required=True)
+    g_links = p_bundle.add_mutually_exclusive_group(required=True)
+    g_links.add_argument(
+        "--links-json",
+        help='Lista JSON de links de afiliado. Exemplo: \'[{"label": "Oferta", "url": "https://parceiro.example.com/item"}]\'',
+    )
+    g_links.add_argument(
+        "--links-file",
+        help="Caminho relativo ao workspace contendo a lista JSON de links (ex.: exports/links.json).",
+    )
+    g_social = p_bundle.add_mutually_exclusive_group(required=False)
+    g_social.add_argument(
+        "--social-links-json",
+        help='Objeto JSON opcional de perfis sociais. Exemplo: \'{"instagram": "https://instagram.com/ergofoco"}\'',
+    )
+    g_social.add_argument(
+        "--social-links-file",
+        help="Caminho relativo ao workspace contendo o JSON de perfis sociais (ex.: exports/social.json).",
+    )
+
+    p_pdep = sub.add_parser("pages-plan-deploy", help="Gera plano de deploy Cloudflare Pages (sensitive_write).")
+    p_pdep.add_argument("--project-slug", required=True)
+    p_pdep.add_argument("--account-id", required=True)
+    p_pdep.add_argument("--idempotency-key", required=True)
+    p_pdep.add_argument("--hitl-approved", action="store_true")
+    p_pdep.add_argument(
+        "--pages-project-name",
+        default=None,
+        help="Nome alvo opcional do projeto Pages (padrão: valor vinculado em config.json). Exemplo: ergo-links",
+    )
+
+    p_regurl = sub.add_parser("pages-register-url", help="Registra URL https:// publicada do Cloudflare Pages.")
+    p_regurl.add_argument("--project-slug", required=True)
+    p_regurl.add_argument(
+        "--published-url",
+        required=True,
+        help="URL HTTPS publicada na Cloudflare Pages. Exemplo: https://ergo-links.pages.dev",
+    )
+
+    p_cplan = sub.add_parser("channels-plan", help="Gera plano ou checklist/kit guiado para canal de distribuição.")
+    p_cplan.add_argument("--project-slug", required=True)
+    p_cplan.add_argument(
+        "--channel",
+        required=True,
+        choices=["instagram", "facebook", "threads", "whatsapp"],
+    )
+    p_cplan.add_argument("--account-id", default=None)
+    p_cplan.add_argument(
+        "--step-key",
+        default=None,
+        help="Etapa do canal. Ex.: update-bio, update-link, set-profile-picture, setup_checklist, setup_kit",
+    )
+    p_cplan.add_argument("--idempotency-key", default=None)
+    p_cplan.add_argument("--hitl-approved", action="store_true")
+
+    p_cconf = sub.add_parser("channels-confirm", help="Confirma aplicação ou execução manual de etapa de canal.")
+    p_cconf.add_argument("--project-slug", required=True)
+    p_cconf.add_argument(
+        "--channel",
+        required=True,
+        choices=["cloudflare_pages", "instagram", "facebook", "threads", "whatsapp"],
+    )
+    p_cconf.add_argument("--step-key", required=True)
+    p_cconf.add_argument("--status", required=True, choices=["applied", "manual_confirmed"])
+    p_cconf.add_argument(
+        "--evidence-ids",
+        required=True,
+        help="Lista CSV de IDs de evidência. Exemplo: ev_deploy_1,ev_url_1",
+    )
+
     return parser
 
 
-def _load_json_payload(
+def _load_json_raw(
     store: StateStore, project_slug: str, payload_json: str | None, payload_file: str | None
-) -> dict[str, Any]:
+) -> Any:
     if payload_json is not None:
         raw_text = payload_json
     else:
@@ -178,9 +262,15 @@ def _load_json_payload(
             raise ValidationError(f"Arquivo de payload não encontrado no workspace: {payload_file}")
         raw_text = confined.read_text(encoding="utf-8")
     try:
-        data = json.loads(raw_text)
+        return json.loads(raw_text)
     except json.JSONDecodeError as exc:
         raise ValidationError(f"JSON inválido no payload: {exc}") from exc
+
+
+def _load_json_payload(
+    store: StateStore, project_slug: str, payload_json: str | None, payload_file: str | None
+) -> dict[str, Any]:
+    data = _load_json_raw(store, project_slug, payload_json, payload_file)
     if not isinstance(data, dict):
         raise ValidationError("Payload JSON deve ser um objeto.")
     return data
@@ -345,6 +435,64 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
             "project_slug": binding.project_slug,
             "mode": binding.mode.value,
         }
+
+    infra = InfraChannelsEngine(store, guard)
+
+    if args.command == "infra-bind-pages":
+        slug = validate_project_slug(args.project_slug)
+        binding = store.bind_cloudflare_pages(slug, args.pages_project_name)
+        return {
+            "status": "ok",
+            "project_slug": binding.project_slug,
+            "cloudflare_pages_project_name": binding.cloudflare_pages_project_name,
+        }
+
+    if args.command == "pages-build-bundle":
+        slug = validate_project_slug(args.project_slug)
+        links = _load_json_raw(store, slug, args.links_json, args.links_file)
+        social_links = None
+        if args.social_links_json is not None or args.social_links_file is not None:
+            social_links = _load_json_payload(
+                store, slug, args.social_links_json, args.social_links_file
+            )
+        return infra.build_cloudflare_bundle(slug, links=links, social_links=social_links)
+
+    if args.command == "pages-plan-deploy":
+        slug = validate_project_slug(args.project_slug)
+        return infra.plan_cloudflare_deploy(
+            slug,
+            account_id=args.account_id,
+            idempotency_key=args.idempotency_key,
+            hitl_approved=bool(args.hitl_approved),
+            pages_project_name=args.pages_project_name,
+        )
+
+    if args.command == "pages-register-url":
+        slug = validate_project_slug(args.project_slug)
+        registered = infra.register_published_url(slug, args.published_url)
+        return {"status": "ok", **registered}
+
+    if args.command == "channels-plan":
+        slug = validate_project_slug(args.project_slug)
+        return infra.plan_channel_setup(
+            slug,
+            args.channel,
+            account_id=args.account_id,
+            step_key=args.step_key,
+            idempotency_key=args.idempotency_key,
+            hitl_approved=bool(args.hitl_approved),
+        )
+
+    if args.command == "channels-confirm":
+        slug = validate_project_slug(args.project_slug)
+        confirmed = infra.confirm_channel_step(
+            slug,
+            args.channel,
+            args.step_key,
+            args.status,
+            _parse_csv(args.evidence_ids),
+        )
+        return {"status": confirmed["status"], "record": confirmed}
 
     raise ValidationError(f"Subcomando desconhecido: {args.command}")
 

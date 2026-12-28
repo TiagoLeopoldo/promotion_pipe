@@ -9,6 +9,7 @@ import re
 from typing import Any, Literal
 
 PROJECT_SLUG_PATTERN = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)*$")
+CLOUDFLARE_PAGES_NAME_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
 class PromotionPipeError(Exception):
@@ -262,12 +263,22 @@ class ProjectBinding:
     project_slug: str
     mode: WorkspaceMode
     connector_accounts: dict[ConnectorName, tuple[str, ...]]
+    cloudflare_pages_project_name: str | None = None
 
     def __post_init__(self) -> None:
         if not PROJECT_SLUG_PATTERN.fullmatch(self.project_slug):
             raise ValidationError(f"project_slug inválido: '{self.project_slug}'.")
         if not isinstance(self.mode, WorkspaceMode):
             raise ValidationError(f"mode inválido: '{self.mode}'.")
+        if self.cloudflare_pages_project_name is not None:
+            if (
+                not isinstance(self.cloudflare_pages_project_name, str)
+                or not CLOUDFLARE_PAGES_NAME_PATTERN.fullmatch(self.cloudflare_pages_project_name)
+            ):
+                raise ValidationError(
+                    f"cloudflare_pages_project_name inválido: '{self.cloudflare_pages_project_name}'. "
+                    "Esperado 1-63 caracteres (a-z, 0-9, hífen), sem começar/terminar com hífen."
+                )
         normalized: dict[ConnectorName, tuple[str, ...]] = {}
         for connector, accounts in self.connector_accounts.items():
             conn_enum = (
@@ -280,7 +291,7 @@ class ProjectBinding:
         object.__setattr__(self, "connector_accounts", normalized)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "project_slug": self.project_slug,
             "mode": self.mode.value,
             "connector_accounts": {
@@ -290,6 +301,9 @@ class ProjectBinding:
                 )
             },
         }
+        if self.cloudflare_pages_project_name is not None:
+            payload["cloudflare_pages_project_name"] = self.cloudflare_pages_project_name
+        return payload
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ProjectBinding:
@@ -316,10 +330,14 @@ class ProjectBinding:
                 raise ValidationError(f"Contas de '{conn_key}' devem ser uma lista.")
             parsed_accounts[conn_enum] = tuple(str(a) for a in acc_list)
 
+        raw_pages_name = data.get("cloudflare_pages_project_name")
+        pages_name = str(raw_pages_name) if raw_pages_name is not None else None
+
         return cls(
             project_slug=str(data.get("project_slug", "")),
             mode=mode,
             connector_accounts=parsed_accounts,
+            cloudflare_pages_project_name=pages_name,
         )
 
 
@@ -367,6 +385,7 @@ class ExternalActionEnvelope:
     hitl_approved: bool
     idempotency_key: str | None = None
     source_quarantine_ids: tuple[str, ...] = ()
+    target_resource: str | None = None
 
     def __post_init__(self) -> None:
         if not PROJECT_SLUG_PATTERN.fullmatch(self.project_slug):

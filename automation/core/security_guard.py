@@ -11,6 +11,7 @@ import uuid
 from automation.core.contracts import (
     AccountScopeError,
     ActionClass,
+    ConnectorName,
     ConsentExpiredError,
     ConsentRequiredError,
     DuplicateIdempotencyKeyError,
@@ -229,6 +230,22 @@ class SecurityGuard:
             )
             self._audit_block(slug, err, {"action_id": envelope.action_id})
             raise err
+
+        # RN-SEC-04 estendido: Trava de destino Cloudflare Pages (target_resource não-None)
+        if envelope.connector == ConnectorName.CLOUDFLARE and envelope.target_resource is not None:
+            bound_pages = binding.cloudflare_pages_project_name
+            if not bound_pages or envelope.target_resource != bound_pages:
+                err_pages = AccountScopeError(
+                    f"Projeto Cloudflare Pages '{envelope.target_resource}' não autorizado para '{slug}' "
+                    f"(vinculado: '{bound_pages or ''}').",
+                    details={
+                        "connector": envelope.connector.value,
+                        "target_resource": envelope.target_resource,
+                        "bound_pages_project_name": bound_pages,
+                    },
+                )
+                self._audit_block(slug, err_pages, {"action_id": envelope.action_id})
+                raise err_pages
 
         if envelope.action_class in (ActionClass.WRITE, ActionClass.SENSITIVE_WRITE):
             # RN-SEC-05: Bloqueia mutações em modo existing_readonly
