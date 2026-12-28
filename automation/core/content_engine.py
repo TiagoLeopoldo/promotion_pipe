@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 from typing import Any
@@ -36,6 +38,62 @@ MANDATORY_REELS_BLOCKS = (
     "verdict_cta",
 )
 VALID_MEDIA_LAYERS = ("scene_image", "overlay_art", "scene_clip", "final_video")
+VALID_PRODUCTION_MODES = ("image_local_edit", "flow_clips_local_edit")
+DEFAULT_VIDEO_PRODUCTION_MODE = "image_local_edit"
+DEFAULT_VIDEO_SPEC: dict[str, Any] = {
+    "product_fidelity": {
+        "identical_to_listing": True,
+        "require_same_day_listing_recheck": True,
+        "require_dimensions_capacity_material_color": True,
+        "allow_price_in_video": False,
+        "product_main_focus_multiple_angles": True,
+        "prohibit_single_image_loop": True,
+        "respect_basic_physics": True,
+        "prohibit_invented_features": True,
+    },
+    "script_narration": {
+        "structure": "light_hero_journey",
+        "required_beats": [
+            "problem",
+            "discovery",
+            "size_and_capacity",
+            "honest_limitation",
+            "verdict_with_score",
+            "keyword_cta",
+        ],
+        "explain_function_and_size_in_audio": True,
+        "coherent_audience_language": True,
+        "spell_out_measurements_in_speech": True,
+        "ensure_cta_pronunciation": True,
+        "phrase_by_phrase_measured_duration": True,
+    },
+    "motion_zoom": {
+        "strategic_moderate_zoom": True,
+        "lateral_slide_enabled": False,
+        "high_res_render_before_zoom": True,
+        "extend_video_beyond_narration": True,
+    },
+    "visual_overlays": {
+        "minimalist_one_info_per_beat": True,
+        "animation": "rise_fade_in_and_fade_out_synced",
+        "clean_font_semitransparent_bg_with_padding": True,
+        "require_publi_first_screen": True,
+        "require_ai_disclosure_badge": True,
+    },
+    "accessibility_subtitles": {
+        "exact_phrase_synced_by_measured_duration": True,
+        "subtitle_bg_enabled": False,
+        "font_color": "white",
+        "outline_style": "thin_dark_with_light_shadow",
+        "avoid_overlapping_overlays_and_badges": True,
+    },
+    "audio": {
+        "narration_language": "pt-BR",
+        "voice_foreground": True,
+        "lofi_track_policy": "free_original_audible",
+        "lofi_volume_ratio": 0.5,
+    },
+}
 DEFAULT_PPM_MIN = 120.0
 DEFAULT_PPM_MAX = 165.0
 FIXED_PRICE_PATTERNS = (
@@ -44,6 +102,110 @@ FIXED_PRICE_PATTERNS = (
     re.compile(r"\bgarantido\s+por\b", re.IGNORECASE),
     re.compile(r"\bexatamente\s+r\$", re.IGNORECASE),
 )
+EXPLICIT_VIDEO_PRICE_PATTERNS = (
+    re.compile(r"r\$\s*\d", re.IGNORECASE),
+    re.compile(r"\bbrl\s*\d", re.IGNORECASE),
+    re.compile(r"\b\d+(?:[.,]\d+)?\s*reais\b", re.IGNORECASE),
+)
+
+
+def _resolve_production_mode(raw_mode: Any) -> str:
+    mode = DEFAULT_VIDEO_PRODUCTION_MODE if raw_mode is None else raw_mode
+    if not isinstance(mode, str) or mode not in VALID_PRODUCTION_MODES:
+        raise ValidationError(
+            f"[reels_short] 'production_mode' inválido ({raw_mode!r}). "
+            f"Válidos: {', '.join(VALID_PRODUCTION_MODES)}."
+        )
+    return mode
+
+
+def _validate_video_spec_value(section: str, key: str, default_val: Any, override_val: Any) -> Any:
+    if isinstance(default_val, bool):
+        if not isinstance(override_val, bool):
+            raise ValidationError(f"[video_spec.{section}.{key}] Deve ser booleano.")
+        return override_val
+    if isinstance(default_val, (int, float)):
+        if (
+            isinstance(override_val, bool)
+            or not isinstance(override_val, (int, float))
+            or not math.isfinite(float(override_val))
+        ):
+            raise ValidationError(f"[video_spec.{section}.{key}] Deve ser número finito.")
+        return float(override_val)
+    if isinstance(default_val, str):
+        if not isinstance(override_val, str) or not override_val.strip():
+            raise ValidationError(f"[video_spec.{section}.{key}] Deve ser string não vazia.")
+        return override_val.strip()
+    if isinstance(default_val, list):
+        if not isinstance(override_val, list) or not override_val:
+            raise ValidationError(f"[video_spec.{section}.{key}] Deve ser lista não vazia.")
+        cleaned: list[str] = []
+        for item in override_val:
+            if not isinstance(item, str) or not item.strip():
+                raise ValidationError(
+                    f"[video_spec.{section}.{key}] Todos os itens da lista devem ser strings não vazias."
+                )
+            cleaned.append(item.strip())
+        return cleaned
+    raise ValidationError(f"[video_spec.{section}.{key}] Tipo padrão não suportado.")
+
+
+def _validate_video_spec_guardrails(spec: dict[str, Any]) -> None:
+    if spec["product_fidelity"]["allow_price_in_video"] is not False:
+        raise ValidationError("[video_spec] Trava obrigatória: 'allow_price_in_video' deve ser False.")
+    if spec["motion_zoom"]["lateral_slide_enabled"] is not False:
+        raise ValidationError("[video_spec] Trava obrigatória: 'lateral_slide_enabled' deve ser False.")
+    if spec["visual_overlays"]["require_publi_first_screen"] is not True:
+        raise ValidationError(
+            "[video_spec] Trava obrigatória: 'require_publi_first_screen' deve ser True."
+        )
+    if spec["visual_overlays"]["require_ai_disclosure_badge"] is not True:
+        raise ValidationError(
+            "[video_spec] Trava obrigatória: 'require_ai_disclosure_badge' deve ser True."
+        )
+    if spec["accessibility_subtitles"]["subtitle_bg_enabled"] is not False:
+        raise ValidationError("[video_spec] Trava obrigatória: 'subtitle_bg_enabled' deve ser False.")
+    ratio = spec["audio"]["lofi_volume_ratio"]
+    if (
+        isinstance(ratio, bool)
+        or not isinstance(ratio, (int, float))
+        or not math.isfinite(float(ratio))
+        or not (0.0 < float(ratio) <= 1.0)
+    ):
+        raise ValidationError(
+            "[video_spec] Trava obrigatória: 'lofi_volume_ratio' deve estar entre > 0.0 e <= 1.0."
+        )
+
+
+def _resolve_video_spec(raw_override: Any) -> dict[str, Any]:
+    resolved = copy.deepcopy(DEFAULT_VIDEO_SPEC)
+    if raw_override is None:
+        return resolved
+    if not isinstance(raw_override, dict):
+        raise ValidationError("[video_spec] Deve ser um objeto JSON.")
+    for section_key, section_val in raw_override.items():
+        if section_key not in resolved:
+            raise ValidationError(f"[video_spec] Seção desconhecida '{section_key}'.")
+        default_section = resolved[section_key]
+        if not isinstance(section_val, dict):
+            raise ValidationError(f"[video_spec.{section_key}] Deve ser um objeto JSON.")
+        for key, val in section_val.items():
+            if key not in default_section:
+                raise ValidationError(f"[video_spec.{section_key}] Chave desconhecida '{key}'.")
+            default_section[key] = _validate_video_spec_value(
+                section_key, key, default_section[key], val
+            )
+    _validate_video_spec_guardrails(resolved)
+    return resolved
+
+
+def _validate_no_explicit_price_in_video(texts: list[str], source_label: str) -> None:
+    for text in texts:
+        for pat in EXPLICIT_VIDEO_PRICE_PATTERNS:
+            if pat.search(text):
+                raise ValidationError(
+                    f"[reels_short] Valor monetário/preço explícito proibido em {source_label}: '{text}'."
+                )
 
 
 def _require_non_empty_str(data: dict[str, Any], key: str, ctx: str) -> str:
@@ -268,6 +430,8 @@ class ContentProductionEngine:
             all_scene_texts.extend([kf, vp])
 
         overlay_texts = self._validate_overlays(payload.get("overlays"), brand_payload, video_prompts)
+        _validate_no_explicit_price_in_video(overlay_texts, "overlays")
+        _validate_no_explicit_price_in_video(block_texts, "narrative_blocks")
         self._scan_banned_cliches(block_texts + overlay_texts + all_scene_texts, banned)
         return scenes, round(ppm, 2)
 
@@ -304,9 +468,13 @@ class ContentProductionEngine:
 
         scenes: list[dict[str, Any]] = []
         if content_format == "reels_short":
+            production_mode = _resolve_production_mode(payload.get("production_mode"))
+            video_spec = _resolve_video_spec(payload.get("video_spec"))
             scenes, computed_ppm = self._validate_reels_payload(
                 payload, dossier, ctx["voice_and_compliance"], ctx["brand_identity"], banned
             )
+            enriched_payload["production_mode"] = production_mode
+            enriched_payload["video_spec"] = video_spec
             enriched_payload["computed_ppm"] = computed_ppm
         else:
             overlay_texts = self._validate_overlays(payload.get("overlays"), ctx["brand_identity"], [])
@@ -395,20 +563,44 @@ class ContentProductionEngine:
                 raise ValidationError(
                     "Checklist de 'final_video' exige 'safe_zones_ok: True' e 'conar_ai_disclosure: True'."
                 )
+            mode = _resolve_production_mode(piece["payload"].get("production_mode"))
             scenes = self.store.list_content_scenes(project_slug, piece_id)
             for sc in scenes:
-                clips = [
-                    m
-                    for m in self.store.list_content_media_layers(
-                        project_slug, piece_id, layer="scene_clip", scene_index=sc["scene_index"]
-                    )
-                    if m["status"] == "approved"
-                ]
-                if not clips:
-                    raise ValidationError(
-                        f"Camada 3 exige 'scene_clip' aprovado para a cena {sc['scene_index']}."
-                    )
-                self._verify_on_disk_sha256(ws_dir, clips[-1])
+                if mode == "image_local_edit":
+                    imgs = [
+                        m
+                        for m in self.store.list_content_media_layers(
+                            project_slug, piece_id, layer="scene_image", scene_index=sc["scene_index"]
+                        )
+                        if m["status"] == "approved"
+                    ]
+                    if not imgs:
+                        raise ValidationError(
+                            f"Camada 3 em 'image_local_edit' exige 'scene_image' aprovada para a cena {sc['scene_index']}."
+                        )
+                    self._verify_on_disk_sha256(ws_dir, imgs[-1])
+                    clips = [
+                        m
+                        for m in self.store.list_content_media_layers(
+                            project_slug, piece_id, layer="scene_clip", scene_index=sc["scene_index"]
+                        )
+                        if m["status"] == "approved"
+                    ]
+                    if clips:
+                        self._verify_on_disk_sha256(ws_dir, clips[-1])
+                else:
+                    clips = [
+                        m
+                        for m in self.store.list_content_media_layers(
+                            project_slug, piece_id, layer="scene_clip", scene_index=sc["scene_index"]
+                        )
+                        if m["status"] == "approved"
+                    ]
+                    if not clips:
+                        raise ValidationError(
+                            f"Camada 3 exige 'scene_clip' aprovado para a cena {sc['scene_index']}."
+                        )
+                    self._verify_on_disk_sha256(ws_dir, clips[-1])
             media_format, duration_sec = inspect_video_duration(target_file)
 
         digest = _compute_file_sha256(target_file)
@@ -584,17 +776,12 @@ class ContentProductionEngine:
         json_path = resolve_confined_path(export_dir, f"{piece_id}.json")
         md_path = resolve_confined_path(export_dir, f"{piece_id}.md")
 
-        bundle = {
+        bundle: dict[str, Any] = {
             "piece": piece,
             "product_dossier": dossier,
             "scenes": scenes,
             "media_layers": media_layers,
         }
-        json_path.write_text(
-            json.dumps(bundle, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
         md_lines = [
             f"# Pacote de Produção: {piece_id}",
             f"- **Formato**: {piece['content_format']}",
@@ -603,6 +790,37 @@ class ContentProductionEngine:
             f"- **Cenas**: {len(scenes)}",
             f"- **Mídias registradas**: {len(media_layers)}",
         ]
+        if piece["content_format"] == "reels_short":
+            payload_data = piece.get("payload") or {}
+            resolved_mode = payload_data.get("production_mode") or DEFAULT_VIDEO_PRODUCTION_MODE
+            raw_spec = payload_data.get("video_spec")
+            resolved_spec = (
+                copy.deepcopy(raw_spec)
+                if isinstance(raw_spec, dict)
+                else copy.deepcopy(DEFAULT_VIDEO_SPEC)
+            )
+            bundle["video_production"] = {
+                "production_mode": resolved_mode,
+                "video_spec": resolved_spec,
+            }
+            lofi_ratio = resolved_spec.get("audio", {}).get("lofi_volume_ratio", 0.5)
+            md_lines.extend(
+                [
+                    f"- **Modo de produção**: {resolved_mode}",
+                    f"- **Lo-fi volume ratio**: {lofi_ratio}",
+                    (
+                        "- **Travas obrigatórias de vídeo**: preço fora do vídeo "
+                        "(allow_price_in_video=False), sem deslize lateral "
+                        "(lateral_slide_enabled=False), #publi na 1ª tela, "
+                        "selo IA/publicidade, legenda sem fundo"
+                    ),
+                ]
+            )
+        json_path.write_text(
+            json.dumps(bundle, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
         md_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8", newline="\n")
 
         self.store.append_audit_log(

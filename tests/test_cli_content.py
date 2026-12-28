@@ -287,3 +287,126 @@ def test_cli_content_end_to_end_and_integrity_gate(
         ]
     )
     assert rc_tampered != 0
+
+
+def test_cli_reels_short_video_spec_and_export(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shutil.copytree(REPO_ROOT / "automation", tmp_path / "automation")
+    _seed_workspace(tmp_path)
+    assert main(["--root-dir", str(tmp_path), "build-manifest"]) == 0
+    capsys.readouterr()
+
+    product_json = json.dumps(
+        {
+            "product_id": "cadeira_x1",
+            "model_name": "Cadeira Ergo X1",
+            "specs": {"apoio_lombar": "ajustavel"},
+            "physical_traits": {"cor": "preta", "formato": "mesh"},
+            "approx_price_range": "R$ 850 a R$ 1.150",
+            "honest_limitation": "Braço fixo em profundidade.",
+            "practical_tip": "Ajuste altura dos pés.",
+            "affiliate_url": "https://loja.exemplo.com/p/x1",
+        }
+    )
+    assert (
+        main(
+            [
+                "--root-dir",
+                str(tmp_path),
+                "content-product-save",
+                "--project-slug",
+                "loja_ergo",
+                "--payload-json",
+                product_json,
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    reels_json = json.dumps(
+        {
+            "piece_id": "reels_cli_01",
+            "title": "Review Cadeira Ergo X1",
+            "target_duration_sec": 25,
+            "audio_direction": "Lo-fi em 50% com voz pt-BR.",
+            "conar_ai_disclosure": "#publi | Conteúdo com apoio de IA.",
+            "cta_text": "Veja os links na bio.",
+            "video_spec": {"audio": {"lofi_volume_ratio": 0.45}},
+            "narrative_blocks": {
+                "hook_0_3s": "Você sente dor lombar depois de horas sentado?",
+                "product_value": "A Cadeira Ergo X1 entrega apoio lombar real no uso diário.",
+                "physical_demo": "Veja o encosto em tela mesh preta em vários ângulos.",
+                "specs_benefit": "Com ajuste simples e suporte firme para o expediente.",
+                "honesty_emotion": "Ponto honesto: o braço não desliza para frente.",
+                "verdict_cta": "Nota nove; comente cadeira para receber o link.",
+            },
+            "overlays": [
+                {
+                    "beat": 1,
+                    "text": "#publi Apoio lombar real",
+                    "fg_color": "#111827",
+                    "bg_color": "#FFFFFF",
+                    "safe_zone_9_16": True,
+                }
+            ],
+            "caption": {
+                "text": "Review real da Ergo X1.\nComente cadeira.\n#publi",
+                "seo_keywords": ["ergonomia"],
+                "has_low_friction_cta": True,
+            },
+            "scenes": [
+                {
+                    "scene_index": 1,
+                    "narrative_block": "hook_0_3s",
+                    "physical_anchor": "mesh",
+                    "referenced_specs": ["apoio_lombar"],
+                    "keyframe_prompt": "Foto nítida do encosto mesh preto da cadeira.",
+                    "video_prompt": "Zoom moderado na tela mesh preta sem texto.",
+                }
+            ],
+        }
+    )
+    assert (
+        main(
+            [
+                "--root-dir",
+                str(tmp_path),
+                "content-piece-create",
+                "--project-slug",
+                "loja_ergo",
+                "--product-id",
+                "cadeira_x1",
+                "--format",
+                "reels_short",
+                "--payload-json",
+                reels_json,
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    assert (
+        main(
+            [
+                "--root-dir",
+                str(tmp_path),
+                "content-piece-export",
+                "--project-slug",
+                "loja_ergo",
+                "--piece-id",
+                "reels_cli_01",
+            ]
+        )
+        == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "ok"
+    bundle = json.loads(Path(out["json_path"]).read_text(encoding="utf-8"))
+    md_text = Path(out["markdown_path"]).read_text(encoding="utf-8")
+    assert bundle["video_production"]["production_mode"] == "image_local_edit"
+    assert bundle["video_production"]["video_spec"]["audio"]["lofi_volume_ratio"] == 0.45
+    assert "image_local_edit" in md_text
+    assert "0.45" in md_text

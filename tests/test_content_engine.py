@@ -430,3 +430,167 @@ def test_finops_retries_unblock_3_layers_sha256_and_export(tmp_path: Path) -> No
     assert Path(exported["json_path"]).is_file()
     assert Path(exported["markdown_path"]).is_file()
     assert "exports/content/" in exported["json_path"].replace("\\", "/")
+
+
+def test_video_default_mode_and_spec_immutability(tmp_path: Path) -> None:
+    import copy
+    import json
+    from automation.core.content_engine import (
+        DEFAULT_VIDEO_PRODUCTION_MODE,
+        DEFAULT_VIDEO_SPEC,
+    )
+
+    assert DEFAULT_VIDEO_PRODUCTION_MODE == "image_local_edit"
+    snapshot = copy.deepcopy(DEFAULT_VIDEO_SPEC)
+
+    _, engine = _seed_feature2_and_3(tmp_path)
+    engine.save_product_dossier("loja_ergo", _valid_product_payload())
+
+    # Default production_mode + partial override sem mutar DEFAULT_VIDEO_SPEC
+    payload = _valid_reels_payload()
+    payload["video_spec"] = {"audio": {"lofi_volume_ratio": 0.35}}
+    piece = engine.create_content_piece("loja_ergo", "cadeira_x1", "reels_short", payload)
+
+    assert piece["payload"]["production_mode"] == "image_local_edit"
+    assert piece["payload"]["video_spec"]["audio"]["lofi_volume_ratio"] == 0.35
+    assert piece["payload"]["video_spec"]["motion_zoom"]["lateral_slide_enabled"] is False
+    assert DEFAULT_VIDEO_SPEC == snapshot
+
+    # Peça seguinte sem video_spec recebe padrão intacto (0.5)
+    piece_default = engine.create_content_piece("loja_ergo", "cadeira_x1", "reels_short", _valid_reels_payload())
+    assert piece_default["payload"]["video_spec"]["audio"]["lofi_volume_ratio"] == 0.5
+
+    # Exportação JSON e Markdown expõem production_mode e video_spec
+    exported = engine.export_piece("loja_ergo", piece["piece_id"])
+    bundle = json.loads(Path(exported["json_path"]).read_text(encoding="utf-8"))
+    md_text = Path(exported["markdown_path"]).read_text(encoding="utf-8")
+    assert bundle["video_production"]["production_mode"] == "image_local_edit"
+    assert bundle["video_production"]["video_spec"]["audio"]["lofi_volume_ratio"] == 0.35
+    assert "image_local_edit" in md_text
+    assert "0.35" in md_text
+
+
+def test_video_production_mode_validation_and_layer3_rules(tmp_path: Path) -> None:
+    store, engine = _seed_feature2_and_3(tmp_path)
+    engine.save_product_dossier("loja_ergo", _valid_product_payload())
+
+    # Modo inválido rejeitado
+    bad_mode = _valid_reels_payload()
+    bad_mode["production_mode"] = "full_ai_auto"
+    with pytest.raises(ValidationError, match="production_mode"):
+        engine.create_content_piece("loja_ergo", "cadeira_x1", "reels_short", bad_mode)
+
+    ws = store.workspace_dir("loja_ergo")
+    media_dir = ws / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    (media_dir / "s1.png").write_bytes(_make_png_bytes(1080, 1920))
+    (media_dir / "s2.png").write_bytes(_make_png_bytes(1080, 1920))
+    (media_dir / "final.mp4").write_bytes(_make_mp4_bytes(15.0))
+
+    # image_local_edit permite final_video sem scene_clip (apenas scene_image aprovada)
+    p_img = engine.create_content_piece("loja_ergo", "cadeira_x1", "reels_short", _valid_reels_payload())
+    pid_img = p_img["piece_id"]
+    i1 = engine.register_media_layer("loja_ergo", pid_img, "scene_image", 1, "media/s1.png", {"product_fidelity": True})
+    engine.review_media_layer("loja_ergo", pid_img, i1["media_id"], "approved")
+    i2 = engine.register_media_layer("loja_ergo", pid_img, "scene_image", 2, "media/s2.png", {"product_fidelity": True})
+    engine.review_media_layer("loja_ergo", pid_img, i2["media_id"], "approved")
+
+    fv_img = engine.register_media_layer(
+        "loja_ergo", pid_img, "final_video", None, "media/final.mp4", {"safe_zones_ok": True, "conar_ai_disclosure": True}
+    )
+    assert fv_img["layer"] == "final_video"
+
+    # flow_clips_local_edit exige scene_clip aprovado por cena
+    flow_payload = _valid_reels_payload()
+    flow_payload["production_mode"] = "flow_clips_local_edit"
+    p_flow = engine.create_content_piece("loja_ergo", "cadeira_x1", "reels_short", flow_payload)
+    pid_flow = p_flow["piece_id"]
+    fi1 = engine.register_media_layer("loja_ergo", pid_flow, "scene_image", 1, "media/s1.png", {"product_fidelity": True})
+    engine.review_media_layer("loja_ergo", pid_flow, fi1["media_id"], "approved")
+    fi2 = engine.register_media_layer("loja_ergo", pid_flow, "scene_image", 2, "media/s2.png", {"product_fidelity": True})
+    engine.review_media_layer("loja_ergo", pid_flow, fi2["media_id"], "approved")
+
+    with pytest.raises(ValidationError, match="scene_clip"):
+        engine.register_media_layer(
+            "loja_ergo", pid_flow, "final_video", None, "media/final.mp4", {"safe_zones_ok": True, "conar_ai_disclosure": True}
+        )
+
+
+def test_video_spec_type_validation_and_guardrails(tmp_path: Path) -> None:
+    _, engine = _seed_feature2_and_3(tmp_path)
+    engine.save_product_dossier("loja_ergo", _valid_product_payload())
+
+    invalid_overrides = [
+        {"audio": "nao_eh_dict"},
+        {"secao_desconhecida": {"a": 1}},
+        {"audio": {"lofi_volume_ratio": True}},
+        {"audio": {"lofi_volume_ratio": float("nan")}},
+        {"audio": {"lofi_volume_ratio": float("inf")}},
+        {"audio": {"lofi_volume_ratio": 0.0}},
+        {"audio": {"lofi_volume_ratio": 1.2}},
+        {"script_narration": {"required_beats": []}},
+        {"script_narration": {"required_beats": ["problem", ""]}},
+        {"script_narration": {"required_beats": [123]}},
+        {"product_fidelity": {"allow_price_in_video": True}},
+        {"motion_zoom": {"lateral_slide_enabled": True}},
+        {"visual_overlays": {"require_publi_first_screen": False}},
+        {"visual_overlays": {"require_ai_disclosure_badge": False}},
+        {"accessibility_subtitles": {"subtitle_bg_enabled": True}},
+    ]
+    for override in invalid_overrides:
+        p = _valid_reels_payload()
+        p["video_spec"] = override
+        with pytest.raises(ValidationError):
+            engine.create_content_piece("loja_ergo", "cadeira_x1", "reels_short", p)
+
+
+def test_video_explicit_price_blocked_but_non_fixed_phrases_allowed(tmp_path: Path) -> None:
+    _, engine = _seed_feature2_and_3(tmp_path)
+    engine.save_product_dossier("loja_ergo", _valid_product_payload())
+
+    # Bloqueio em overlay e em roteiro falado
+    for price_str in ("Por R$ 99,90", "Apenas BRL 100", "Custa 50 reais hoje"):
+        ov_bad = _valid_reels_payload()
+        ov_bad["overlays"][0]["text"] = price_str
+        with pytest.raises(ValidationError, match="preço"):
+            engine.create_content_piece("loja_ergo", "cadeira_x1", "reels_short", ov_bad)
+
+        script_bad = _valid_reels_payload()
+        script_bad["narrative_blocks"]["product_value"] = f"Ela entrega muito e sai {price_str}."
+        with pytest.raises(ValidationError, match="preço"):
+            engine.create_content_piece("loja_ergo", "cadeira_x1", "reels_short", script_bad)
+
+    # Menções textuais sem valor fixo e "1 foto real" são permitidas
+    ok_payload = _valid_reels_payload()
+    ok_payload["narrative_blocks"]["verdict_cta"] = "Confira o preço atualizado no anúncio em 1 foto real."
+    piece = engine.create_content_piece("loja_ergo", "cadeira_x1", "reels_short", ok_payload)
+    assert piece["status"] == "draft"
+
+
+def test_export_piece_legacy_reels_short_fallback(tmp_path: Path) -> None:
+    import json
+    store, engine = _seed_feature2_and_3(tmp_path)
+    engine.save_product_dossier("loja_ergo", _valid_product_payload())
+
+    # Simula peça reels_short legada gravada antes de production_mode/video_spec
+    legacy_payload = _valid_reels_payload()
+    store.create_content_piece_record(
+        project_slug="loja_ergo",
+        piece_id="reels_legacy_01",
+        product_id="cadeira_x1",
+        content_format="reels_short",
+        max_retries_per_scene=2,
+        payload=legacy_payload,
+    )
+
+    exported = engine.export_piece("loja_ergo", "reels_legacy_01")
+    bundle = json.loads(Path(exported["json_path"]).read_text(encoding="utf-8"))
+    md_text = Path(exported["markdown_path"]).read_text(encoding="utf-8")
+    assert bundle["video_production"]["production_mode"] == "image_local_edit"
+    assert bundle["video_production"]["video_spec"]["audio"]["lofi_volume_ratio"] == 0.5
+    assert "image_local_edit" in md_text
+
+    # Não altera o registro no banco durante a exportação
+    persisted = store.get_content_piece("loja_ergo", "reels_legacy_01")
+    assert persisted is not None
+    assert "production_mode" not in persisted["payload"]

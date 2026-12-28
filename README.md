@@ -84,6 +84,34 @@ Para extrair o melhor resultado (mais qualidade de conteúdo e mais conversão e
 
 ---
 
+## Como funciona a produção de vídeo (sem complicação)
+
+Para criar vídeos curtos (`reels_short`), a esteira trabalha com **dois modos** e já vem configurada com um padrão de qualidade pronto para usar:
+
+1. **Modo padrão — Imagem + Edição Local (`image_local_edit`):**
+   - O sistema orienta a geração/seleção de vários ângulos reais do produto em **imagem** (conferindo fotos e medidas do anúncio no mesmo dia) e faz toda a montagem localmente em código: zoom suave nos detalhes citados, textos animados, legenda sincronizada, narração frase por frase e música lo-fi.
+   - **Vantagem:** custo **zero** de créditos do Google Flow.
+2. **Modo opcional — Clipes no Google Flow + Edição Local (`flow_clips_local_edit`):**
+   - Usado apenas quando o **movimento real do produto** for essencial para vender. Nesse caso, o Google Flow gera somente os clipes em movimento a partir das imagens-chave (*keyframes*), e o restante da montagem continua local em código.
+
+### O que já vem padronizado em todo vídeo
+Você não precisa configurar tudo do zero toda vez — a esteira já aplica automaticamente:
+- **Produto fiel ao anúncio:** ângulos variados (sem repetir a mesma imagem em loop), sem inventar funções e **sem colocar preço dentro do vídeo** (o preço fica só na ficha interna para sua conferência).
+- **Roteiro honesto:** problema, descoberta, tamanho/capacidade, limite honesto, veredito com nota e CTA de palavra-chave, com medidas faladas por extenso.
+- **Movimento e texto limpos:** zoom moderado acompanhando a fala (sem deslize lateral), overlays minimalistas (uma informação por vez), `#publi` logo na primeira tela e selo discreto de IA/publicidade.
+- **Legenda e áudio equilibrados:** legenda de acessibilidade branca com contorno escuro fino (sem caixa de fundo e sem cobrir os textos), narração em português (`pt-BR`) em destaque e beat lo-fi gratuito em **50% (`0.5`)** do volume da voz.
+
+> **Tudo continua editável:** se quiser mudar algum detalhe em um vídeo específico (ou no seu projeto inteiro), basta pedir no chat.
+
+### Exemplos curtos do que pedir no chat
+- **Usar o padrão (sem gastar créditos do Flow):** *"Crie um Reels para o produto X no modo padrão (`image_local_edit`) usando as fotos e medidas do anúncio."*
+- **Ativar o Flow só quando precisar de movimento real:** *"Para o produto Y, o movimento faz diferença na venda — use o modo `flow_clips_local_edit`."*
+- **Ajustar um parâmetro:** *"Deixe o volume do lo-fi em `0.35` nesse vídeo, mantendo todo o resto no padrão."*
+
+> **Lembrete após atualizar o repositório na VM:** sempre que puxar novidades do GitHub (`git pull origin main`), lembre-se de copiar novamente a pasta `pp_content_production` (junto com as demais skills `pp_*`) para `~/workspace/custom-skills/` e rodar `verify-integrity` na VM para manter a skill e o manifesto sincronizados.
+
+---
+
 ## Segurança e transparência
 
 * **Projetos isolados:** cada projeto fica guardado em sua própria pasta (`workspaces/<nome_do_projeto>/`), sem misturar dados ou contas.
