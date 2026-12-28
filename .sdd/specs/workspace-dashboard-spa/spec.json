@@ -1,0 +1,22 @@
+{
+  "feature_name": "workspace-dashboard-spa",
+  "created_at": "2026-12-28T17:25:15-03:00",
+  "updated_at": "2026-12-28T17:40:00-03:00",
+  "language": "pt",
+  "phase": "implemented",
+  "approvals": {
+    "requirements": {
+      "generated": true,
+      "approved": true
+    },
+    "design": {
+      "generated": true,
+      "approved": true
+    },
+    "tasks": {
+      "generated": true,
+      "approved": true
+    }
+  },
+  "ready_for_implementation": true
+}

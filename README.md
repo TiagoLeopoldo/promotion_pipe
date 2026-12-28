@@ -37,7 +37,7 @@ Para instalar pela primeira vez, abra um chat novo no Meta Muse e envie a mensag
 > *"Quero instalar o projeto `promotion_pipe` nesta VM do Meta Muse. Execute os passos abaixo e me mostre o resultado:*
 > *1. Clone `[https://github.com/TiagoLeopoldo/promotion_pipe.git](https://github.com/TiagoLeopoldo/promotion_pipe.git)` em `~/workspace/promotion_pipe` (se a pasta já existir, apenas rode `git pull origin main` dentro dela).*
 > *2. Copie as 6 pastas de skills de `~/workspace/promotion_pipe/automation/skills/` para `~/workspace/custom-skills/` (`pp_orchestrator`, `pp_strategy_brand`, `pp_infra_channels`, `pp_analytics`, `pp_content_production` e `pp_publishing`), substituindo apenas essas 6 caso já existam — sem mexer em nenhuma outra pasta de `~/workspace/custom-skills/`.*
-> *3. Rode `cd ~/workspace/promotion_pipe && python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe verify-integrity` e confirme que a verificação retornou `status: ok` com `29` arquivos validados.*
+> *3. Rode `cd ~/workspace/promotion_pipe && python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe verify-integrity` e confirme que a verificação retornou `status: ok` com `30` arquivos validados.*
 > *4. Confirme que as 6 skills `pp_*` estão presentes em `~/workspace/custom-skills/`."*
 
 ### Como atualizar o projeto depois
@@ -125,6 +125,27 @@ Quando você cria um vídeo curto (`reels_short`) para o Instagram, o sistema di
 - **Alertas sem perder o registro:** se a automação ou o rótulo nativo de IA ainda dependerem de uma ação manual sua no app, o sistema mantém o post salvo como **`published`** e registra um **alerta claro** no calendário (`calendar.json` e `calendar.md`) e no histórico de auditoria até você concluir o ajuste.
 
 > **Ressincronização na VM:** após atualizar o código via `git pull origin main`, lembre-se de ressincronizar `pp_content_production` e `pp_publishing` em `~/workspace/custom-skills/` e executar `python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe verify-integrity`.
+
+---
+
+## Painel Interativo (`Space promotion_pipe`)
+
+Sempre que você acionar o `promotion_pipe` no chat do Meta Muse (mesmo antes de cadastrar o primeiro projeto), a esteira atualiza e entrega o painel interativo offline (`workspaces/_dashboard/dashboard.html`) no Space `promotion_pipe`, em modo **100% somente leitura**.
+
+### As 7 categorias do painel
+1. **Visão Geral:** modo do workspace (`zero`, `existing_readonly` ou `existing_active`), status de integridade, números-chave e bloco *"Precisa da sua atenção agora"*.
+2. **Canais & Páginas:** contas vinculadas (`ProjectBinding`), URL publicada na Cloudflare Pages e status de cada canal.
+3. **Conteúdo & Vídeo:** contagens por status (`draft`/`approved`/`rejected`), modo de vídeo (`image_local_edit` vs. `flow_clips_local_edit`), cenas bloqueadas por FinOps, idade dos dossiês de produto e status condicional de `comment_automation`.
+4. **Agenda & Alertas:** calendário em `-03:00`, status da fila, sub-estados pós-publicação (`automation_status`, `native_ai_label_status`) e alertas pendentes.
+5. **Análise & Frescor:** datas das últimas coletas sociais e importações de marketplace, gráfico do termômetro `30/60/90` dias e badges de frescor (*Atualizado* / *Atenção* / *Desatualizado*).
+6. **Auditoria & Registros:** tabela filtrável (somente leitura) de `audit_log`, consentimentos e itens de quarentena (marcados como `untrusted`, com segredos redigidos).
+7. **Como Usar:** manual embutido explicando cores, navegação e exemplos prontos de conversa.
+
+### Como funcionam os botões do painel
+- **Botão principal (copiar pedido):** por segurança dentro do sandbox do Space, o navegador não executa Python nem altera arquivos diretamente. O botão copia um pedido em linguagem natural pronto para você colar no chat do Meta Muse (e, se a permissão de área de transferência estiver bloqueada no navegador, exibe o texto selecionado para cópia manual).
+- **Opção secundária recolhível:** revela e copia o comando CLI equivalente para usuários avançados.
+
+> **Ressincronização na VM:** após atualizar o código via `git pull origin main`, lembre-se de copiar novamente a skill `pp_orchestrator` (junto com as demais skills `pp_*`) para `~/workspace/custom-skills/` e rodar `python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe verify-integrity` (confirmando `30` arquivos validados).
 
 ---
 

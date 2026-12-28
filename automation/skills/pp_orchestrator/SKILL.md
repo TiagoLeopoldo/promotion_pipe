@@ -13,8 +13,12 @@ Coordenar o fluxo do `promotion_pipe` na VM do Meta Muse, delegando validações
 
 ## Comandos Base
 - Verificar integridade: `cd ~/workspace/promotion_pipe && python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe verify-integrity`
+- Atualizar painel SPA (somente leitura): `cd ~/workspace/promotion_pipe && python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe dashboard-export`
 - Inicializar projeto: `cd ~/workspace/promotion_pipe && python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe init-workspace --project-slug <slug> --mode <zero|existing_readonly> --connector-accounts <json>`
 - Validar ação: `cd ~/workspace/promotion_pipe && python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe validate-action ...`
+
+## Abertura Obrigatória do Painel (`promotion_pipe`)
+- **Sempre que `promotion_pipe` for acionada** (havendo projeto cadastrado ou não), executar `dashboard-export` no início do atendimento, atualizar o Space `promotion_pipe` existente com o `dashboard.html` gerado e entregar/abrir o acesso ao painel para o usuário — sem alterar agendamentos, `config.json` nem `business.db`.
 
 ## Roteamento de Skills Especialistas
 - **Estratégia, Marca e Ativos Visuais**: Validar com `cd ~/workspace/promotion_pipe && python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe validate-skill-access --skill-name pp_strategy_brand` e descobrir via `muse.skill_search` (`pp_strategy_brand`).

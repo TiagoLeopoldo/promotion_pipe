@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import json
 from pathlib import Path
 import sys
@@ -22,6 +23,11 @@ from automation.core.contracts import (
     ProjectBinding,
     PromotionPipeError,
     ValidationError,
+)
+from automation.core.dashboard_engine import (
+    DashboardEngine,
+    DashboardExportOptions,
+    FreshnessThresholds,
 )
 from automation.core.infra_channels_engine import InfraChannelsEngine
 from automation.core.integrity import build_manifest, verify_integrity
@@ -566,6 +572,39 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_pexp.add_argument("--project-slug", required=True, help="Slug do projeto. Exemplo: loja_ergo")
 
+    p_dash = sub.add_parser(
+        "dashboard-export",
+        help="Exporta painel SPA offline (dashboard.json e dashboard.html) em modo somente leitura.",
+        description=(
+            "Exporta dashboard.json e dashboard.html para 0, 1 ou múltiplos projetos sem alterar dados. "
+            "Exemplo: python3 -m automation.core.cli --root-dir . dashboard-export "
+            "--freshness-warning-days 7 --freshness-stale-days 14"
+        ),
+    )
+    p_dash.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="Diretório de saída relativo sob --root-dir (default: workspaces/_dashboard).",
+    )
+    p_dash.add_argument(
+        "--freshness-warning-days",
+        type=int,
+        default=7,
+        help="Limite em dias para badge Atenção (inteiro > 0). Exemplo: 7",
+    )
+    p_dash.add_argument(
+        "--freshness-stale-days",
+        type=int,
+        default=14,
+        help="Limite em dias para badge Desatualizado (inteiro > warning). Exemplo: 14",
+    )
+    p_dash.add_argument(
+        "--reference-time",
+        default=None,
+        help="Timestamp ISO-8601 opcional para cálculo determinístico. Exemplo: 2026-12-28T15:00:00+00:00",
+    )
+
     return parser
 
 
@@ -610,16 +649,44 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
 
     # Regra explícita: TODOS os subcomandos exceto build-manifest executam verify-integrity antes
     verify_integrity(automation_dir, manifest_path)
+    verified_files = len(
+        [line for line in manifest_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    )
 
     if args.command == "verify-integrity":
-        entries_count = len(
-            [line for line in manifest_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-        )
         return {
             "status": "ok",
-            "verified_files": entries_count,
+            "verified_files": verified_files,
             "manifest_path": str(manifest_path),
         }
+
+    if args.command == "dashboard-export":
+        thresholds = FreshnessThresholds(
+            warning_days=args.freshness_warning_days,
+            stale_days=args.freshness_stale_days,
+        )
+        ref_dt: datetime | None = None
+        if args.reference_time is not None:
+            raw_ref = str(args.reference_time).strip()
+            if raw_ref.endswith("Z"):
+                raw_ref = raw_ref[:-1] + "+00:00"
+            try:
+                ref_dt = datetime.fromisoformat(raw_ref)
+            except ValueError as exc:
+                raise ValidationError(
+                    f"--reference-time inválido: '{args.reference_time}'. Esperado ISO-8601."
+                ) from exc
+        dash_engine = DashboardEngine(root_dir)
+        exported = dash_engine.export_dashboard(
+            DashboardExportOptions(
+                root_dir=root_dir,
+                output_dir=args.output_dir,
+                thresholds=thresholds,
+                reference_time=ref_dt,
+                integrity_verified_files=verified_files,
+            )
+        )
+        return {"status": "ok", **exported}
 
     store = StateStore(root_dir)
     guard = SecurityGuard(store)
