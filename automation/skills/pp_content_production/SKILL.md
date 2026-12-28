@@ -26,6 +26,11 @@ Aplicada automaticamente em `reels_short` para qualquer projeto (sem nomes de ma
 
 > **Nota de editabilidade:** todos os parâmetros não travados (ex.: `lofi_volume_ratio`, estilo de fonte/animação, ritmo e modo de produção) permanecem 100% editáveis por peça ou por projeto.
 
+## Contrato Condicional de Automação de Comentário → DM (`reels_short`)
+- **Regra condicional por CTA**: o contrato `comment_automation` é **obrigatório** antes de criar, aprovar e agendar um `reels_short` **apenas** quando o roteiro, a legenda ou os *overlays* prometerem envio de link ou DM mediante comentário com palavra-chave. Se o Reel direcionar diretamente para a bio ou página de links (ou usar CTA genérico de engajamento sem prometer link por comentário), o contrato é dispensado (`not_applicable`).
+- **Campos mínimos obrigatórios (quando aplicável ou fornecido)**: `keyword` (palavra-chave não vazia), `target_url` (`https://` válida), `dm_message` (identificando publicidade de afiliado com `#publi`, `publicidade`, `link de afiliado`, `afiliado` ou `parceria paga`), `provider` (padrão `manychat_free`) e `activation_mode` (padrão `post_publish_specific_reel`).
+- **Política gratuita vs. paga**: o padrão obrigatório é `manychat_free` + `post_publish_specific_reel`. `manychat_free` com `pre_publish` é bloqueado; o modo `pre_publish` pago só é permitido com provedor pago, flag explícita e confirmação explícita do operador. O agente **nunca** assina planos, **nunca** efetua pagamentos e **nunca** sugere cobrança ou upgrade automático.
+
 ## Comandos CLI Padronizados
 - Salvar dossiê de produto: `cd ~/workspace/promotion_pipe && python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe content-product-save --project-slug <slug> --payload-json '<json>'`
 - Criar peça de conteúdo: `cd ~/workspace/promotion_pipe && python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe content-piece-create --project-slug <slug> --product-id <id> --format <reels_short|carousel|threads_post> --payload-json '<json>'`

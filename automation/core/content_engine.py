@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 import re
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlparse, urlsplit
 import uuid
 
 from automation.core.contracts import ValidationError
@@ -38,6 +38,24 @@ MANDATORY_REELS_BLOCKS = (
     "verdict_cta",
 )
 VALID_MEDIA_LAYERS = ("scene_image", "overlay_art", "scene_clip", "final_video")
+DEFAULT_AUTOMATION_PROVIDER = "manychat_free"
+DEFAULT_AUTOMATION_ACTIVATION_MODE = "post_publish_specific_reel"
+VALID_AUTOMATION_ACTIVATION_MODES = ("post_publish_specific_reel", "pre_publish")
+AFFILIATE_DISCLOSURE_MARKERS = (
+    "#publi",
+    "publicidade",
+    "link de afiliado",
+    "afiliado",
+    "parceria paga",
+)
+_COMMENT_TRIGGER_RE = re.compile(
+    r"\b(?:comente|comenta|digite|escreva|mande\s+nos\s+coment[aá]rios)\b",
+    re.IGNORECASE,
+)
+_DM_LINK_PROMISE_RE = re.compile(
+    r"\b(?:link|dm|direct|inbox|te\s+envio|envio\s+no\s+direct|mando\s+no\s+direct|receber\s+o\s+link|receba\s+o\s+link)\b",
+    re.IGNORECASE,
+)
 VALID_PRODUCTION_MODES = ("image_local_edit", "flow_clips_local_edit")
 DEFAULT_VIDEO_PRODUCTION_MODE = "image_local_edit"
 DEFAULT_VIDEO_SPEC: dict[str, Any] = {
@@ -230,6 +248,114 @@ def _validate_strict_https_url(url: str, field_name: str = "affiliate_url") -> s
 
 def _compute_file_sha256(file_path: Path) -> str:
     return hashlib.sha256(file_path.read_bytes()).hexdigest()
+
+
+def detect_keyword_dm_cta(payload: dict[str, Any]) -> bool:
+    """Detecta promessa de envio de link/DM por comentário com palavra-chave em reels_short."""
+    candidates: list[str] = []
+    blocks = payload.get("narrative_blocks")
+    if isinstance(blocks, dict):
+        for val in blocks.values():
+            if isinstance(val, str):
+                candidates.append(val)
+
+    caption = payload.get("caption")
+    if isinstance(caption, dict):
+        cap_text = caption.get("text")
+        if isinstance(cap_text, str):
+            candidates.append(cap_text)
+    elif isinstance(caption, str):
+        candidates.append(caption)
+
+    overlays = payload.get("overlays")
+    if isinstance(overlays, list):
+        for ov in overlays:
+            if isinstance(ov, dict) and isinstance(ov.get("text"), str):
+                candidates.append(ov["text"])
+
+    return any(
+        _COMMENT_TRIGGER_RE.search(text) and _DM_LINK_PROMISE_RE.search(text)
+        for text in candidates
+    )
+
+
+def validate_comment_automation_contract(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Valida condicionalmente o contrato comment_automation de reels_short."""
+    raw = payload.get("comment_automation")
+    if raw is None:
+        if detect_keyword_dm_cta(payload):
+            raise ValidationError(
+                "[reels_short] CTA de comentário por palavra-chave exige contrato 'comment_automation' válido."
+            )
+        return None
+
+    if not isinstance(raw, dict):
+        raise ValidationError("[comment_automation] Contrato deve ser um objeto JSON.")
+
+    raw_keyword = raw.get("keyword")
+    if not isinstance(raw_keyword, str) or not raw_keyword.strip():
+        raise ValidationError("[comment_automation.keyword] Deve ser uma string não vazia.")
+    keyword = raw_keyword.strip()
+
+    raw_url = raw.get("target_url")
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        raise ValidationError("[comment_automation.target_url] Deve ser uma URL https:// válida.")
+    target_url = raw_url.strip()
+    if any(ch.isspace() for ch in target_url):
+        raise ValidationError("[comment_automation.target_url] URL não pode conter espaços.")
+    parsed = urlparse(target_url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise ValidationError("[comment_automation.target_url] Deve usar esquema 'https://' e domínio válido.")
+
+    raw_dm = raw.get("dm_message")
+    if not isinstance(raw_dm, str) or not raw_dm.strip():
+        raise ValidationError("[comment_automation.dm_message] Deve ser uma string não vazia.")
+    dm_message = raw_dm.strip()
+    dm_lower = dm_message.lower()
+    if not any(marker in dm_lower for marker in AFFILIATE_DISCLOSURE_MARKERS):
+        raise ValidationError(
+            "[comment_automation.dm_message] Mensagem de DM deve identificar publicidade de afiliado (#publi, publicidade, link de afiliado, afiliado ou parceria paga)."
+        )
+
+    raw_provider = raw.get("provider", DEFAULT_AUTOMATION_PROVIDER)
+    if not isinstance(raw_provider, str) or not raw_provider.strip():
+        raise ValidationError("[comment_automation.provider] Deve ser uma string não vazia.")
+    provider_clean = raw_provider.strip()
+    is_free_provider = provider_clean.lower() == DEFAULT_AUTOMATION_PROVIDER
+    provider = DEFAULT_AUTOMATION_PROVIDER if is_free_provider else provider_clean
+
+    raw_mode = raw.get("activation_mode", DEFAULT_AUTOMATION_ACTIVATION_MODE)
+    if not isinstance(raw_mode, str) or raw_mode not in VALID_AUTOMATION_ACTIVATION_MODES:
+        raise ValidationError(
+            f"[comment_automation.activation_mode] Modo inválido '{raw_mode}'. Válidos: {', '.join(VALID_AUTOMATION_ACTIVATION_MODES)}."
+        )
+
+    allow_paid = raw.get("allow_paid_pre_publish", False)
+    confirmed_paid = raw.get("operator_confirmed_paid_plan", False)
+    if raw_mode == "pre_publish":
+        if is_free_provider:
+            raise ValidationError(
+                "[comment_automation] Plano gratuito 'manychat_free' não suporta activation_mode='pre_publish'; use 'post_publish_specific_reel'."
+            )
+        if allow_paid is not True or confirmed_paid is not True:
+            raise ValidationError(
+                "[comment_automation] Modo 'pre_publish' pago exige allow_paid_pre_publish=True e operator_confirmed_paid_plan=True."
+            )
+    else:
+        if not isinstance(allow_paid, bool) or not isinstance(confirmed_paid, bool):
+            raise ValidationError(
+                "[comment_automation] 'allow_paid_pre_publish' e 'operator_confirmed_paid_plan' devem ser booleanos."
+            )
+
+    return {
+        "keyword": keyword,
+        "target_url": target_url,
+        "dm_message": dm_message,
+        "provider": provider,
+        "activation_mode": raw_mode,
+        "allow_paid_pre_publish": allow_paid is True,
+        "operator_confirmed_paid_plan": confirmed_paid is True,
+    }
 
 
 class ContentProductionEngine:
@@ -473,9 +599,12 @@ class ContentProductionEngine:
             scenes, computed_ppm = self._validate_reels_payload(
                 payload, dossier, ctx["voice_and_compliance"], ctx["brand_identity"], banned
             )
+            comment_automation = validate_comment_automation_contract(payload)
             enriched_payload["production_mode"] = production_mode
             enriched_payload["video_spec"] = video_spec
             enriched_payload["computed_ppm"] = computed_ppm
+            if comment_automation is not None:
+                enriched_payload["comment_automation"] = comment_automation
         else:
             overlay_texts = self._validate_overlays(payload.get("overlays"), ctx["brand_identity"], [])
             self._scan_banned_cliches(overlay_texts, banned)
@@ -733,6 +862,7 @@ class ContentProductionEngine:
 
         # decision == "approved"
         if piece["content_format"] == "reels_short":
+            validate_comment_automation_contract(piece["payload"])
             ws_dir = self.store.workspace_dir(project_slug)
             finals = [
                 m

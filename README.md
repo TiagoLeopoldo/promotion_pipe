@@ -108,7 +108,23 @@ Você não precisa configurar tudo do zero toda vez — a esteira já aplica aut
 - **Ativar o Flow só quando precisar de movimento real:** *"Para o produto Y, o movimento faz diferença na venda — use o modo `flow_clips_local_edit`."*
 - **Ajustar um parâmetro:** *"Deixe o volume do lo-fi em `0.35` nesse vídeo, mantendo todo o resto no padrão."*
 
-> **Lembrete após atualizar o repositório na VM:** sempre que puxar novidades do GitHub (`git pull origin main`), lembre-se de copiar novamente a pasta `pp_content_production` (junto com as demais skills `pp_*`) para `~/workspace/custom-skills/` e rodar `verify-integrity` na VM para manter a skill e o manifesto sincronizados.
+> **Lembrete após atualizar o repositório na VM:** sempre que puxar novidades do GitHub (`git pull origin main`), lembre-se de copiar novamente as pastas `pp_content_production` e `pp_publishing` (junto com as demais skills `pp_*`) para `~/workspace/custom-skills/` e rodar `verify-integrity` na VM para manter as skills e o manifesto sincronizados.
+
+---
+
+## Como funciona a resposta automática pós-publicação e o rótulo de IA
+
+Quando você cria um vídeo curto (`reels_short`) para o Instagram, o sistema diferencia dois tipos de chamada final (CTA):
+
+- **Direto para a bio ou página de links:** não precisa configurar nenhuma automação de comentários.
+- **Pedindo para comentar uma palavra-chave para receber o link no Direct (DM):** antes de aprovar e agendar o vídeo, a esteira exige os dados da automação (palavra-chave, link `https://` válido e mensagem de DM com aviso de publicidade de afiliado).
+
+### Fluxo no plano gratuito (sem assinatura automática)
+- **Publica primeiro, ativa depois:** no plano gratuito (`manychat_free`), a automação é vinculada ao **Reel específico logo após ele ir ao ar** (`post_publish_specific_reel`). O sistema **nunca** assina planos pagos, não faz pagamentos nem sugere upgrades automaticamente.
+- **Rótulo nativo de IA no Instagram:** assim que o Reel é publicado, o plano orienta conferir no app se o rótulo nativo de IA apareceu; se não aparecer, tentar adicionar pela opção **Editar** do post; e, se não estiver disponível, avisar você com o caminho no aplicativo — **sem nunca apagar nem republicar o vídeo**.
+- **Alertas sem perder o registro:** se a automação ou o rótulo nativo de IA ainda dependerem de uma ação manual sua no app, o sistema mantém o post salvo como **`published`** e registra um **alerta claro** no calendário (`calendar.json` e `calendar.md`) e no histórico de auditoria até você concluir o ajuste.
+
+> **Ressincronização na VM:** após atualizar o código via `git pull origin main`, lembre-se de ressincronizar `pp_content_production` e `pp_publishing` em `~/workspace/custom-skills/` e executar `python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe verify-integrity`.
 
 ---
 

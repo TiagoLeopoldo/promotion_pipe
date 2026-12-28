@@ -237,11 +237,149 @@ def test_cli_publishing_help_has_literal_examples() -> None:
     for cmd, expected_token in (
         ("publish-schedule", "2026-12-29T18:00:00-03:00"),
         ("publish-plan", "Exemplo:"),
+        ("publish-plan", "--allow-paid-pre-publish"),
+        ("publish-plan", "--operator-confirmed-paid-plan"),
         ("publish-confirm", '{"post_id":'),
         ("publish-confirm", "inputs/"),
+        ("publish-confirm", "--automation-status"),
+        ("publish-confirm", "--native-ai-label-status"),
         ("publish-reschedule", "2026-12-30T18:00:00-03:00"),
         ("publish-cancel", "Exemplo:"),
         ("publish-export", "loja_ergo"),
     ):
         help_text = subparsers_action.choices[cmd].format_help()
         assert expected_token in help_text
+
+
+def test_cli_post_publish_flags_paid_gate_alerts_and_export(tmp_path: Path, capsys) -> None:
+    shutil.copytree(
+        Path(__file__).resolve().parents[1] / "automation",
+        tmp_path / "automation",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+    build_manifest(tmp_path / "automation", tmp_path / "automation" / "manifest.sha256")
+
+    store, _guard, content, _pub = _seed_workspace(tmp_path)
+    _create_approved_reels(store, content, piece_id="reels_01")
+    _create_approved_threads(content, piece_id="th_01")
+
+    # Cria peça com contrato pre_publish pago
+    ws_dir = store.workspace_dir("loja_ergo")
+    (ws_dir / "media" / "paid_s1.png").write_bytes((ws_dir / "media" / "reels_01_s1.png").read_bytes())
+    (ws_dir / "media" / "paid_final.mp4").write_bytes((ws_dir / "media" / "reels_01_final.mp4").read_bytes())
+    content.create_content_piece(
+        "loja_ergo",
+        "ergo_x1",
+        "reels_short",
+        {
+            "piece_id": "reels_paid_cli",
+            "title": "Review pago",
+            "target_duration_sec": 25,
+            "audio_direction": "Lo-fi 50%.",
+            "conar_ai_disclosure": "#publi | IA.",
+            "cta_text": "Comente GUIA para receber o link.",
+            "funnel_url": "https://ergolab.pages.dev",
+            "comment_automation": {
+                "keyword": "GUIA",
+                "target_url": "https://ergolab.pages.dev",
+                "dm_message": "#publi Link oficial de afiliado: https://ergolab.pages.dev",
+                "provider": "manychat_pro",
+                "activation_mode": "pre_publish",
+                "allow_paid_pre_publish": True,
+                "operator_confirmed_paid_plan": True,
+            },
+            "narrative_blocks": {
+                "hook_0_3s": "Você sente dor lombar depois de horas sentado na cadeira?",
+                "product_value": "A Cadeira Ergo X1 entrega ajuste lombar consistente no dia a dia.",
+                "physical_demo": "Veja o encosto em tela mesh preta e a alavanca lateral funcionando.",
+                "specs_benefit": "Com suporte até cento e trinta quilos, mantém firmeza estável.",
+                "honesty_emotion": "Ponto de atenção: o braço não desliza para frente.",
+                "verdict_cta": "Vale pelo equilíbrio; comente GUIA para receber o link.",
+            },
+            "overlays": [{"beat": 1, "text": "#publi", "fg_color": "#111827", "bg_color": "#FFFFFF", "safe_zone_9_16": True}],
+            "caption": {"text": "Comente GUIA.\n#publi", "seo_keywords": ["ergo"], "has_low_friction_cta": True},
+            "scenes": [{"scene_index": 1, "narrative_block": "hook_0_3s", "physical_anchor": "preta", "referenced_specs": ["apoio_lombar"], "keyframe_prompt": "Foto", "video_prompt": "Zoom"}],
+        },
+    )
+    m1 = content.register_media_layer("loja_ergo", "reels_paid_cli", "scene_image", 1, "media/paid_s1.png", {"product_fidelity": True})
+    content.review_media_layer("loja_ergo", "reels_paid_cli", m1["media_id"], "approved")
+    mf = content.register_media_layer("loja_ergo", "reels_paid_cli", "final_video", None, "media/paid_final.mp4", {"safe_zones_ok": True, "conar_ai_disclosure": True})
+    content.review_media_layer("loja_ergo", "reels_paid_cli", mf["media_id"], "approved")
+    content.transition_piece("loja_ergo", "reels_paid_cli", "approved")
+
+    code, sched_paid = _run_cli(
+        [
+            "--root-dir", str(tmp_path), "publish-schedule",
+            "--project-slug", "loja_ergo", "--piece-id", "reels_paid_cli",
+            "--channel", "instagram", "--account-id", "ig_1",
+            "--scheduled-at", "2026-12-29T18:00:00-03:00",
+        ],
+        capsys,
+    )
+    assert code == 0
+    qid = sched_paid["item"]["queue_id"]
+
+    # Item scheduled sem evidence para testar Trava 4 no publish-export
+    code, sched_th = _run_cli(
+        [
+            "--root-dir", str(tmp_path), "publish-schedule",
+            "--project-slug", "loja_ergo", "--piece-id", "th_01",
+            "--channel", "threads", "--account-id", "th_1",
+            "--scheduled-at", "2026-12-29T20:00:00-03:00",
+        ],
+        capsys,
+    )
+    assert code == 0 and sched_th["item"]["status"] == "scheduled"
+
+    # publish-plan sem flags pagas -> bloqueado
+    code_blk, err_blk = _run_cli(
+        [
+            "--root-dir", str(tmp_path), "publish-plan",
+            "--project-slug", "loja_ergo", "--queue-id", qid,
+            "--idempotency-key", "idem_cli_blk", "--hitl-approved",
+        ],
+        capsys,
+    )
+    assert code_blk != 0
+    assert err_blk["error_code"] == "VALIDATION_ERROR"
+
+    # publish-plan com trava dupla -> ok
+    code, planned = _run_cli(
+        [
+            "--root-dir", str(tmp_path), "publish-plan",
+            "--project-slug", "loja_ergo", "--queue-id", qid,
+            "--idempotency-key", "idem_cli_ok", "--hitl-approved",
+            "--allow-paid-pre-publish", "--operator-confirmed-paid-plan",
+        ],
+        capsys,
+    )
+    assert code == 0, planned
+    assert "post_publish_instructions" in planned["item"]["plan"]
+
+    # publish-confirm com pendência -> status=published + alerts no retorno CLI
+    code, confirmed = _run_cli(
+        [
+            "--root-dir", str(tmp_path), "publish-confirm",
+            "--project-slug", "loja_ergo", "--queue-id", qid,
+            "--status", "published",
+            "--evidence-json", '{"post_id": "ig_777", "post_url": "https://instagram.com/reel/777"}',
+            "--automation-status", "pending_manual_action",
+            "--native-ai-label-status", "added_via_edit",
+        ],
+        capsys,
+    )
+    assert code == 0, confirmed
+    assert confirmed["item"]["status"] == "published"
+    assert confirmed["alerts"] == confirmed["item"]["evidence"]["alerts"]
+    assert len(confirmed["alerts"]) == 1
+    assert confirmed["alerts"][0]["code"] == "POST_PUBLISH_AUTOMATION_PENDING"
+
+    # publish-export sem erro com item scheduled sem evidence
+    code, exported = _run_cli(
+        ["--root-dir", str(tmp_path), "publish-export", "--project-slug", "loja_ergo"],
+        capsys,
+    )
+    assert code == 0, exported
+    cal = json.loads(Path(exported["json_path"]).read_text(encoding="utf-8"))
+    assert len(cal["pending_post_publish_alerts"]) == 1
+

@@ -1,0 +1,22 @@
+{
+  "feature_name": "publishing-post-publish-automation",
+  "created_at": "2026-12-28T14:55:31-03:00",
+  "updated_at": "2026-12-28T17:10:00-03:00",
+  "language": "pt",
+  "phase": "implemented",
+  "approvals": {
+    "requirements": {
+      "generated": true,
+      "approved": true
+    },
+    "design": {
+      "generated": true,
+      "approved": true
+    },
+    "tasks": {
+      "generated": true,
+      "approved": true
+    }
+  },
+  "ready_for_implementation": true
+}

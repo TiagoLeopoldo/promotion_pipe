@@ -11,7 +11,10 @@ import uuid
 from zoneinfo import ZoneInfo
 
 from automation.core._publishing_store import PublishingStore
-from automation.core.content_engine import ContentProductionEngine
+from automation.core.content_engine import (
+    ContentProductionEngine,
+    validate_comment_automation_contract,
+)
 from automation.core.contracts import (
     ActionClass,
     ConnectorName,
@@ -45,6 +48,13 @@ BINARY_BY_CHANNEL: dict[str, str] = {
     "threads": "/opt/hatch/bin/threads-cli",
 }
 DEFAULT_ANTI_COLLISION_MINUTES = 15
+VALID_AUTOMATION_STATUSES = ("active_verified", "pending_manual_action", "not_applicable")
+VALID_NATIVE_AI_LABEL_STATUSES = (
+    "present",
+    "added_via_edit",
+    "pending_manual_app",
+    "not_applicable",
+)
 
 
 def _sha256_file(path: Path) -> str:
@@ -280,6 +290,8 @@ class PublishingEngine:
             raise ValidationError("target_account_id é obrigatório.")
 
         piece = self._require_approved_piece(project_slug, piece_id)
+        if piece["content_format"] == "reels_short":
+            validate_comment_automation_contract(piece.get("payload") or {})
         allowed_formats = CHANNEL_FORMAT_MATRIX[channel]
         if piece["content_format"] not in allowed_formats:
             raise ValidationError(
@@ -364,6 +376,38 @@ class PublishingEngine:
             return str(dossier["affiliate_url"])
         return ""
 
+    def _build_post_publish_instructions(self, piece: dict[str, Any]) -> dict[str, Any]:
+        payload = piece.get("payload") if isinstance(piece.get("payload"), dict) else {}
+        ca = payload.get("comment_automation")
+        if isinstance(ca, dict):
+            automation_block: dict[str, Any] = {
+                "status": "required",
+                "provider": ca.get("provider", "manychat_free"),
+                "activation_mode": ca.get("activation_mode", "post_publish_specific_reel"),
+                "keyword": ca.get("keyword", ""),
+                "target_url": ca.get("target_url", ""),
+                "steps": [
+                    "Vincular a automação gratuita ao Reel específico recém-publicado.",
+                    f"Testar o gatilho comentando a palavra-chave '{ca.get('keyword', '')}' e confirmar envio da DM com identificação de publicidade.",
+                    "Reportar o estado final e a evidência via publish-confirm (--automation-status active_verified ou pending_manual_action).",
+                ],
+            }
+        else:
+            automation_block = {"status": "not_applicable"}
+
+        return {
+            "native_ai_label_check": {
+                "action": "verify_and_ensure_native_ai_label",
+                "republish_allowed": False,
+                "steps": [
+                    "Logo após publicar o Reel no Instagram, abrir o post no aplicativo e conferir se o rótulo nativo de IA apareceu.",
+                    "Se não aparecer, tentar adicionar o rótulo nativo de IA pela edição do post, se a opção estiver disponível.",
+                    "Se a opção não estiver disponível na edição, alertar imediatamente o operador com o caminho no aplicativo (Perfil -> Reel -> Menu '...' -> Editar -> Rótulo de IA), sem republicar o vídeo.",
+                ],
+            },
+            "comment_automation_activation": automation_block,
+        }
+
     def generate_publish_plan(
         self,
         project_slug: str,
@@ -373,6 +417,8 @@ class PublishingEngine:
         hitl_approved: bool,
         recipient: str | None = None,
         group_name: str | None = None,
+        allow_paid_pre_publish: bool = False,
+        operator_confirmed_paid_plan: bool = False,
     ) -> dict[str, Any]:
         item = self.pub_store.get_queue_item(project_slug, queue_id)
         if item is None:
@@ -391,6 +437,13 @@ class PublishingEngine:
         clean_idem = idempotency_key.strip()
 
         piece = self._require_approved_piece(project_slug, item["piece_id"])
+        if piece["content_format"] == "reels_short":
+            ca = validate_comment_automation_contract(piece.get("payload") or {})
+            if ca is not None and ca.get("activation_mode") == "pre_publish":
+                if allow_paid_pre_publish is not True or operator_confirmed_paid_plan is not True:
+                    raise ValidationError(
+                        "[publish-plan] Modo 'pre_publish' pago exige --allow-paid-pre-publish e --operator-confirmed-paid-plan."
+                    )
         media_hashes, media_paths = self._verify_piece_media_on_disk(project_slug, piece)
         evidences = [f"piece:{piece['piece_id']}", *(f"media:{sha}" for sha in media_hashes.values())]
 
@@ -431,6 +484,8 @@ class PublishingEngine:
                     scheduled_at=item["scheduled_at"],
                 ),
             }
+            if channel == "instagram" and piece["content_format"] == "reels_short":
+                plan["post_publish_instructions"] = self._build_post_publish_instructions(piece)
         else:
             # Canal whatsapp: sensitive_write guiado via navegador do Meta Muse
             binding = self.store.load_binding(project_slug)
@@ -497,6 +552,30 @@ class PublishingEngine:
         )
         return planned
 
+    def _resolve_substate_value(
+        self,
+        *,
+        field_name: str,
+        cli_value: str | None,
+        evidence: dict[str, Any] | None,
+        allowed: tuple[str, ...],
+    ) -> str | None:
+        ev_value = evidence.get(field_name) if isinstance(evidence, dict) else None
+        if cli_value is not None and cli_value not in allowed:
+            raise ValidationError(
+                f"[{field_name}] Valor inválido '{cli_value}'. Válidos: {', '.join(allowed)}."
+            )
+        if ev_value is not None:
+            if not isinstance(ev_value, str) or ev_value not in allowed:
+                raise ValidationError(
+                    f"[evidence.{field_name}] Valor inválido '{ev_value}'. Válidos: {', '.join(allowed)}."
+                )
+        if cli_value is not None and ev_value is not None and cli_value != ev_value:
+            raise ValidationError(
+                f"[{field_name}] Conflito entre flag CLI ('{cli_value}') e evidence_json ('{ev_value}')."
+            )
+        return cli_value if cli_value is not None else ev_value
+
     def confirm_publication(
         self,
         project_slug: str,
@@ -505,6 +584,8 @@ class PublishingEngine:
         status: Literal["published", "manual_confirmed", "failed"],
         evidence: dict[str, Any] | None = None,
         reason: str | None = None,
+        automation_status: str | None = None,
+        native_ai_label_status: str | None = None,
     ) -> dict[str, Any]:
         item = self.pub_store.get_queue_item(project_slug, queue_id)
         if item is None:
@@ -514,6 +595,7 @@ class PublishingEngine:
                 f"Confirmação permitida apenas a partir de 'planned' (atual: '{item['status']}').",
                 code="INVALID_QUEUE_TRANSITION",
             )
+        # Trava 1: validar evidência obrigatória ANTES de injetar sub-estados e alerts
         if status in ("published", "manual_confirmed"):
             if not isinstance(evidence, dict) or not evidence:
                 raise MissingEvidenceError(
@@ -527,17 +609,82 @@ class PublishingEngine:
         else:
             raise ValidationError(f"Status de confirmação inválido: '{status}'.")
 
+        explicit_auto = self._resolve_substate_value(
+            field_name="automation_status",
+            cli_value=automation_status,
+            evidence=evidence,
+            allowed=VALID_AUTOMATION_STATUSES,
+        )
+        explicit_ai = self._resolve_substate_value(
+            field_name="native_ai_label_status",
+            cli_value=native_ai_label_status,
+            evidence=evidence,
+            allowed=VALID_NATIVE_AI_LABEL_STATUSES,
+        )
+
+        alerts: list[dict[str, str]] = []
+        if status != "published":
+            # Trava 3: para failed / manual_confirmed, omitidos -> not_applicable e sem alertas
+            resolved_auto = explicit_auto or "not_applicable"
+            resolved_ai = explicit_ai or "not_applicable"
+        else:
+            piece = self.store.get_content_piece(project_slug, item["piece_id"])
+            has_contract = bool(
+                piece
+                and isinstance(piece.get("payload"), dict)
+                and piece["payload"].get("comment_automation") is not None
+            )
+            if item["channel"] == "instagram" and item["content_format"] == "reels_short":
+                resolved_ai = explicit_ai or "pending_manual_app"
+                resolved_auto = explicit_auto or (
+                    "pending_manual_action" if has_contract else "not_applicable"
+                )
+            else:
+                resolved_ai = explicit_ai or "not_applicable"
+                resolved_auto = explicit_auto or "not_applicable"
+
+            if resolved_auto == "pending_manual_action":
+                alerts.append(
+                    {
+                        "code": "POST_PUBLISH_AUTOMATION_PENDING",
+                        "severity": "warning",
+                        "message": "Automação gratuita de comentário para DM pendente de ativação no Reel publicado.",
+                        "action_required": "Vincular a automação gratuita ao Reel publicado, testar a palavra-chave e atualizar confirmação.",
+                    }
+                )
+            if resolved_ai == "pending_manual_app":
+                alerts.append(
+                    {
+                        "code": "POST_PUBLISH_NATIVE_AI_LABEL_PENDING",
+                        "severity": "warning",
+                        "message": "Rótulo nativo de IA do Instagram pendente de verificação ou adição manual no aplicativo.",
+                        "action_required": "Abrir o Reel no app do Instagram -> Editar -> Adicionar rótulo de IA (sem republicar o vídeo).",
+                    }
+                )
+
+        enriched_evidence = dict(evidence) if isinstance(evidence, dict) else {}
+        enriched_evidence["automation_status"] = resolved_auto
+        enriched_evidence["native_ai_label_status"] = resolved_ai
+        enriched_evidence["alerts"] = alerts
+
         confirmed = self.pub_store.confirm_queue_item(
             project_slug=project_slug,
             queue_id=queue_id,
             status=status,
-            evidence=evidence,
+            evidence=enriched_evidence,
             failure_reason=failure_reason,
         )
         self.store.append_audit_log(
             project_slug,
             "PUBLISH_CONFIRMED",
-            {"queue_id": queue_id, "status": status, "reason": failure_reason},
+            {
+                "queue_id": queue_id,
+                "status": status,
+                "reason": failure_reason,
+                "automation_status": resolved_auto,
+                "native_ai_label_status": resolved_ai,
+                "alerts": alerts,
+            },
         )
         return confirmed
 
@@ -632,16 +779,39 @@ class PublishingEngine:
         md_path = resolve_confined_path(export_dir, "calendar.md")
 
         counts_by_status: dict[str, int] = {}
+        pending_post_publish_alerts: list[dict[str, Any]] = []
+        enriched_items: list[dict[str, Any]] = []
         for item in items:
             st = item["status"]
             counts_by_status[st] = counts_by_status.get(st, 0) + 1
+            ev = item.get("evidence") if isinstance(item.get("evidence"), dict) else {}
+            auto_st = str(ev.get("automation_status") or "not_applicable")
+            ai_st = str(ev.get("native_ai_label_status") or "not_applicable")
+            item_alerts = ev.get("alerts") if isinstance(ev.get("alerts"), list) else []
+            item_copy = dict(item)
+            item_copy["automation_status"] = auto_st
+            item_copy["native_ai_label_status"] = ai_st
+            item_copy["alerts"] = item_alerts
+            enriched_items.append(item_copy)
+            if st == "published" and item_alerts:
+                pending_post_publish_alerts.append(
+                    {
+                        "queue_id": item["queue_id"],
+                        "piece_id": item["piece_id"],
+                        "channel": item["channel"],
+                        "automation_status": auto_st,
+                        "native_ai_label_status": ai_st,
+                        "alerts": item_alerts,
+                    }
+                )
 
         payload = {
             "project_slug": project_slug,
             "timezone": "America/Sao_Paulo",
             "total_items": len(items),
             "counts_by_status": counts_by_status,
-            "items": items,
+            "pending_post_publish_alerts": pending_post_publish_alerts,
+            "items": enriched_items,
         }
         json_path.write_text(
             json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
@@ -653,15 +823,24 @@ class PublishingEngine:
             f"# Calendário Editorial e Fila de Publicação — {project_slug}",
             f"- **Fuso horário**: America/Sao_Paulo (-03:00)",
             f"- **Total de itens**: {len(items)}",
+            f"- **Alertas pós-publicação pendentes**: {len(pending_post_publish_alerts)}",
             "",
-            "| Queue ID | Horário (`America/Sao_Paulo`) | Canal | Conta | Peça | Status |",
-            "| :--- | :--- | :--- | :--- | :--- | :--- |",
+            "| Queue ID | Horário (`America/Sao_Paulo`) | Canal | Conta | Peça | Status | Automação | Rótulo IA |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
         ]
-        for item in items:
+        for item in enriched_items:
             md_lines.append(
                 f"| {item['queue_id']} | {item['scheduled_at']} | {item['channel']} | "
-                f"{item['target_account_id']} | {item['piece_id']} | {item['status']} |"
+                f"{item['target_account_id']} | {item['piece_id']} | {item['status']} | "
+                f"{item['automation_status']} | {item['native_ai_label_status']} |"
             )
+        if pending_post_publish_alerts:
+            md_lines.extend(["", "## Alertas Pós-Publicação Pendentes"])
+            for entry in pending_post_publish_alerts:
+                for alert in entry["alerts"]:
+                    md_lines.append(
+                        f"- **{entry['queue_id']}** (`{alert['code']}`): {alert['message']} — {alert['action_required']}"
+                    )
         md_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8", newline="\n")
 
         return {

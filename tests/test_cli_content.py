@@ -334,6 +334,11 @@ def test_cli_reels_short_video_spec_and_export(
             "conar_ai_disclosure": "#publi | Conteúdo com apoio de IA.",
             "cta_text": "Veja os links na bio.",
             "video_spec": {"audio": {"lofi_volume_ratio": 0.45}},
+            "comment_automation": {
+                "keyword": "cadeira",
+                "target_url": "https://loja.exemplo.com/p/x1",
+                "dm_message": "#publi Aqui esta o link de afiliado da Cadeira Ergo X1: https://loja.exemplo.com/p/x1",
+            },
             "narrative_blocks": {
                 "hook_0_3s": "Você sente dor lombar depois de horas sentado?",
                 "product_value": "A Cadeira Ergo X1 entrega apoio lombar real no uso diário.",

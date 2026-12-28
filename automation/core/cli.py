@@ -478,6 +478,16 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Nome do grupo para canal whatsapp. Exemplo: 'Ofertas Ergo VIP'",
     )
+    p_pplan.add_argument(
+        "--allow-paid-pre-publish",
+        action="store_true",
+        help="Trava 1/2 para modo pre_publish pago (exige provedor pago e confirmacao do operador). Exemplo: --allow-paid-pre-publish",
+    )
+    p_pplan.add_argument(
+        "--operator-confirmed-paid-plan",
+        action="store_true",
+        help="Trava 2/2 confirmando que o operador aprovou o plano pago em pre_publish. Exemplo: --operator-confirmed-paid-plan",
+    )
 
     p_pconf = sub.add_parser(
         "publish-confirm",
@@ -505,6 +515,18 @@ def _build_parser() -> argparse.ArgumentParser:
         "--reason",
         default=None,
         help="Motivo obrigatório quando --status failed. Exemplo: 'Timeout no conector'",
+    )
+    p_pconf.add_argument(
+        "--automation-status",
+        default=None,
+        choices=["active_verified", "pending_manual_action", "not_applicable"],
+        help="Sub-estado da automacao de comentario para DM. Exemplo: --automation-status active_verified",
+    )
+    p_pconf.add_argument(
+        "--native-ai-label-status",
+        default=None,
+        choices=["present", "added_via_edit", "pending_manual_app", "not_applicable"],
+        help="Sub-estado do rotulo nativo de IA no app. Exemplo: --native-ai-label-status added_via_edit",
     )
 
     p_presched = sub.add_parser(
@@ -913,6 +935,8 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
             hitl_approved=bool(args.hitl_approved),
             recipient=args.recipient,
             group_name=args.group_name,
+            allow_paid_pre_publish=bool(args.allow_paid_pre_publish),
+            operator_confirmed_paid_plan=bool(args.operator_confirmed_paid_plan),
         )
         return {"status": "ok", "item": item}
 
@@ -927,8 +951,14 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
             status=args.status,
             evidence=evidence,
             reason=args.reason,
+            automation_status=args.automation_status,
+            native_ai_label_status=args.native_ai_label_status,
         )
-        return {"status": "ok", "item": item}
+        alerts = (item.get("evidence") or {}).get("alerts") or []
+        result: dict[str, Any] = {"status": "ok", "item": item}
+        if alerts:
+            result["alerts"] = alerts
+        return result
 
     if args.command == "publish-reschedule":
         slug = validate_project_slug(args.project_slug)

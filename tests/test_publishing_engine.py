@@ -649,3 +649,222 @@ def test_native_and_whatsapp_plans_readonly_hitl_and_reschedule_idempotency(tmp_
     assert md_path.is_file()
     assert "exports/publishing/calendar.json" in str(json_path)
     assert "Ergo" in md_path.read_text(encoding="utf-8") or "reels_01" in md_path.read_text(encoding="utf-8")
+
+
+def test_schedule_blocks_legacy_keyword_reels_without_contract_and_plan_post_publish(
+    tmp_path: Path,
+) -> None:
+    store, _guard, content, pub = _seed_workspace(tmp_path)
+
+    # 1. Peça reels_short legada aprovada diretamente no store com CTA de palavra-chave sem contrato
+    ws_dir = store.workspace_dir("loja_ergo")
+    media_dir = ws_dir / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    img_path = media_dir / "legacy_kw_s1.png"
+    final_path = media_dir / "legacy_kw_final.mp4"
+    img_path.write_bytes(_make_png_bytes(1080, 1920))
+    final_path.write_bytes(_make_mp4_bytes(25.0))
+
+    legacy_payload = {
+        "title": "Legado sem contrato",
+        "target_duration_sec": 25,
+        "audio_direction": "Lo-fi 50%.",
+        "conar_ai_disclosure": "#publi | IA.",
+        "cta_text": "Comente GUIA para receber o link.",
+        "funnel_url": "https://ergolab.pages.dev",
+        "narrative_blocks": {
+            "hook_0_3s": "Você sente dor lombar depois de horas sentado na cadeira?",
+            "product_value": "A Cadeira Ergo X1 entrega ajuste lombar consistente no dia a dia.",
+            "physical_demo": "Veja o encosto em tela mesh preta e a alavanca lateral funcionando.",
+            "specs_benefit": "Com suporte até cento e trinta quilos, mantém firmeza estável.",
+            "honesty_emotion": "Ponto de atenção: o braço não desliza para frente.",
+            "verdict_cta": "Vale pelo equilíbrio; comente GUIA para receber o link.",
+        },
+        "overlays": [{"beat": 1, "text": "#publi", "fg_color": "#111827", "bg_color": "#FFFFFF", "safe_zone_9_16": True}],
+        "caption": {"text": "Comente GUIA.\n#publi", "seo_keywords": ["ergo"], "has_low_friction_cta": True},
+        "scenes": [{"scene_index": 1, "narrative_block": "hook_0_3s", "physical_anchor": "preta", "referenced_specs": ["apoio_lombar"], "keyframe_prompt": "Foto", "video_prompt": "Zoom"}],
+    }
+    store.create_content_piece_record(
+        project_slug="loja_ergo",
+        piece_id="reels_legacy_bad",
+        product_id="ergo_x1",
+        content_format="reels_short",
+        max_retries_per_scene=2,
+        payload=legacy_payload,
+    )
+    store.save_content_scenes(
+        project_slug="loja_ergo",
+        piece_id="reels_legacy_bad",
+        scenes=legacy_payload["scenes"],
+    )
+    m_img = content.register_media_layer(
+        "loja_ergo",
+        "reels_legacy_bad",
+        "scene_image",
+        1,
+        "media/legacy_kw_s1.png",
+        {"product_fidelity": True},
+    )
+    content.review_media_layer("loja_ergo", "reels_legacy_bad", m_img["media_id"], "approved")
+    m_fin = content.register_media_layer(
+        "loja_ergo",
+        "reels_legacy_bad",
+        "final_video",
+        None,
+        "media/legacy_kw_final.mp4",
+        {"safe_zones_ok": True, "conar_ai_disclosure": True},
+    )
+    content.review_media_layer("loja_ergo", "reels_legacy_bad", m_fin["media_id"], "approved")
+    store.update_content_piece_status(project_slug="loja_ergo", piece_id="reels_legacy_bad", status="approved", rejection_reason=None)
+
+    with pytest.raises(ValidationError, match="comment_automation"):
+        pub.schedule_publication(
+            "loja_ergo",
+            piece_id="reels_legacy_bad",
+            channel="instagram",
+            target_account_id="ig_1",
+            scheduled_at="2026-12-29T18:00:00-03:00",
+        )
+
+    # 2. Peça com contrato pago pre_publish exige trava dupla também em generate_publish_plan
+    paid_img = media_dir / "paid_s1.png"
+    paid_fin = media_dir / "paid_final.mp4"
+    paid_img.write_bytes(_make_png_bytes(1080, 1920))
+    paid_fin.write_bytes(_make_mp4_bytes(25.0))
+    paid_payload = {
+        **legacy_payload,
+        "piece_id": "reels_paid_01",
+        "comment_automation": {
+            "keyword": "GUIA",
+            "target_url": "https://ergolab.pages.dev",
+            "dm_message": "#publi Link oficial de afiliado: https://ergolab.pages.dev",
+            "provider": "manychat_pro",
+            "activation_mode": "pre_publish",
+            "allow_paid_pre_publish": True,
+            "operator_confirmed_paid_plan": True,
+        },
+    }
+    content.create_content_piece("loja_ergo", "ergo_x1", "reels_short", paid_payload)
+    m1 = content.register_media_layer("loja_ergo", "reels_paid_01", "scene_image", 1, "media/paid_s1.png", {"product_fidelity": True})
+    content.review_media_layer("loja_ergo", "reels_paid_01", m1["media_id"], "approved")
+    mf = content.register_media_layer("loja_ergo", "reels_paid_01", "final_video", None, "media/paid_final.mp4", {"safe_zones_ok": True, "conar_ai_disclosure": True})
+    content.review_media_layer("loja_ergo", "reels_paid_01", mf["media_id"], "approved")
+    content.transition_piece("loja_ergo", "reels_paid_01", "approved")
+
+    q_paid = pub.schedule_publication(
+        "loja_ergo",
+        piece_id="reels_paid_01",
+        channel="instagram",
+        target_account_id="ig_1",
+        scheduled_at="2026-12-29T19:00:00-03:00",
+    )
+    with pytest.raises(ValidationError, match="pre_publish"):
+        pub.generate_publish_plan(
+            "loja_ergo",
+            queue_id=q_paid["queue_id"],
+            idempotency_key="idem_paid_block",
+            hitl_approved=True,
+        )
+
+    planned_paid = pub.generate_publish_plan(
+        "loja_ergo",
+        queue_id=q_paid["queue_id"],
+        idempotency_key="idem_paid_ok",
+        hitl_approved=True,
+        allow_paid_pre_publish=True,
+        operator_confirmed_paid_plan=True,
+    )
+    instr = planned_paid["plan"]["post_publish_instructions"]
+    assert instr["native_ai_label_check"]["republish_allowed"] is False
+    assert instr["comment_automation_activation"]["status"] == "required"
+    assert instr["comment_automation_activation"]["keyword"] == "GUIA"
+
+
+def test_confirm_substates_alerts_conflict_trava1_trava3_and_export(tmp_path: Path) -> None:
+    import json
+    from automation.core.contracts import MissingEvidenceError
+
+    store, _guard, content, pub = _seed_workspace(tmp_path)
+    _create_approved_reels(store, content, piece_id="reels_bio_01")
+    _create_approved_threads(content, piece_id="th_01")
+
+    q_ig = pub.schedule_publication(
+        "loja_ergo",
+        piece_id="reels_bio_01",
+        channel="instagram",
+        target_account_id="ig_1",
+        scheduled_at="2026-12-29T18:00:00-03:00",
+    )
+    q_sched_only = pub.schedule_publication(
+        "loja_ergo",
+        piece_id="th_01",
+        channel="threads",
+        target_account_id="th_1",
+        scheduled_at="2026-12-29T20:00:00-03:00",
+    )
+    assert q_sched_only["status"] == "scheduled"
+
+    pub.generate_publish_plan("loja_ergo", queue_id=q_ig["queue_id"], idempotency_key="idem_sub_1", hitl_approved=True)
+
+    # Trava 1: evidência vazia {} deve continuar falhando com MissingEvidenceError
+    with pytest.raises(MissingEvidenceError):
+        pub.confirm_publication(
+            "loja_ergo",
+            queue_id=q_ig["queue_id"],
+            status="published",
+            evidence={},
+            automation_status="not_applicable",
+            native_ai_label_status="pending_manual_app",
+        )
+
+    # Conflito entre flag e evidence_json -> ValidationError
+    with pytest.raises(ValidationError):
+        pub.confirm_publication(
+            "loja_ergo",
+            queue_id=q_ig["queue_id"],
+            status="published",
+            evidence={"post_id": "ig_1", "native_ai_label_status": "present"},
+            native_ai_label_status="pending_manual_app",
+        )
+
+    # Fallback seguro em instagram + reels_short sem contrato: native_ai_label_status=pending_manual_app, automation_status=not_applicable
+    confirmed = pub.confirm_publication(
+        "loja_ergo",
+        queue_id=q_ig["queue_id"],
+        status="published",
+        evidence={"post_id": "ig_100", "post_url": "https://instagram.com/reel/100"},
+    )
+    assert confirmed["status"] == "published"
+    assert confirmed["evidence"]["automation_status"] == "not_applicable"
+    assert confirmed["evidence"]["native_ai_label_status"] == "pending_manual_app"
+    assert len(confirmed["evidence"]["alerts"]) == 1
+    assert confirmed["evidence"]["alerts"][0]["code"] == "POST_PUBLISH_NATIVE_AI_LABEL_PENDING"
+
+    # Trava 3: failed sem sub-estados -> not_applicable e sem alertas
+    q_fail = pub.schedule_publication(
+        "loja_ergo",
+        piece_id="reels_bio_01",
+        channel="instagram",
+        target_account_id="ig_1",
+        scheduled_at="2026-12-30T18:00:00-03:00",
+    )
+    pub.generate_publish_plan("loja_ergo", queue_id=q_fail["queue_id"], idempotency_key="idem_sub_2", hitl_approved=True)
+    failed = pub.confirm_publication(
+        "loja_ergo",
+        queue_id=q_fail["queue_id"],
+        status="failed",
+        reason="Erro temporario",
+    )
+    assert failed["status"] == "failed"
+    assert failed["evidence"]["automation_status"] == "not_applicable"
+    assert failed["evidence"]["native_ai_label_status"] == "not_applicable"
+    assert failed["evidence"]["alerts"] == []
+
+    # Trava 4: exportação lida com item scheduled sem evidence e agrega apenas published pendentes
+    exported = pub.export_publishing_calendar("loja_ergo")
+    cal = json.loads(Path(exported["json_path"]).read_text(encoding="utf-8"))
+    md_text = Path(exported["markdown_path"]).read_text(encoding="utf-8")
+    assert len(cal["pending_post_publish_alerts"]) == 1
+    assert cal["pending_post_publish_alerts"][0]["queue_id"] == q_ig["queue_id"]
+    assert "POST_PUBLISH_NATIVE_AI_LABEL_PENDING" in md_text
+

@@ -594,3 +594,135 @@ def test_export_piece_legacy_reels_short_fallback(tmp_path: Path) -> None:
     persisted = store.get_content_piece("loja_ergo", "reels_legacy_01")
     assert persisted is not None
     assert "production_mode" not in persisted["payload"]
+
+
+def _valid_comment_automation() -> dict:
+    return {
+        "keyword": "GUIA",
+        "target_url": "https://loja.exemplo.com/p/cadeira-x1",
+        "dm_message": "#publi Aqui esta o link de afiliado oficial: https://loja.exemplo.com/p/cadeira-x1",
+    }
+
+
+def test_comment_automation_required_for_keyword_dm_cta_and_optional_for_bio_or_generic(
+    tmp_path: Path,
+) -> None:
+    store, engine = _seed_feature2_and_3(tmp_path)
+    engine.save_product_dossier("loja_ergo", _valid_product_payload())
+
+    # 1. CTA de palavra-chave em narrative_blocks, caption.text e overlays sem contrato -> bloqueado
+    kw_variants = [
+        ("narrative_blocks", "Nota nove; comente GUIA para receber o link."),
+        ("caption_dict", "Review honesto.\nComente GUIA que te envio o link no direct.\n#publi"),
+        ("overlays", "Comente GUIA para link"),
+    ]
+    for kind, text in kw_variants:
+        p = _valid_reels_payload()
+        if kind == "narrative_blocks":
+            p["narrative_blocks"]["verdict_cta"] = text
+        elif kind == "caption_dict":
+            p["caption"]["text"] = text
+        else:
+            p["overlays"][0]["text"] = text
+        with pytest.raises(ValidationError, match="comment_automation"):
+            engine.create_content_piece("loja_ergo", "cadeira_x1", "reels_short", p)
+
+    # 1b. CTA de palavra-chave em caption str (ex.: payload legado) também é detectado
+    from automation.core.content_engine import validate_comment_automation_contract
+
+    legacy_str_cap = _valid_reels_payload()
+    legacy_str_cap["caption"] = "Review honesto. Digite GUIA e receba o link na DM. #publi"
+    with pytest.raises(ValidationError, match="comment_automation"):
+        validate_comment_automation_contract(legacy_str_cap)
+
+    # 2. Peça legada em draft com CTA de palavra-chave sem contrato -> bloqueada na aprovação
+    legacy_kw = _valid_reels_payload()
+    legacy_kw["narrative_blocks"]["verdict_cta"] = "Comente GUIA para receber o link."
+    store.create_content_piece_record(
+        project_slug="loja_ergo",
+        piece_id="reels_legacy_kw",
+        product_id="cadeira_x1",
+        content_format="reels_short",
+        max_retries_per_scene=2,
+        payload=legacy_kw,
+    )
+    with pytest.raises(ValidationError, match="comment_automation"):
+        engine.transition_piece("loja_ergo", "reels_legacy_kw", "approved")
+
+    # 3. CTA de bio e CTA genérico de engajamento sem contrato -> permitidos
+    bio_piece = engine.create_content_piece("loja_ergo", "cadeira_x1", "reels_short", _valid_reels_payload())
+    assert "comment_automation" not in bio_piece["payload"]
+
+    generic_payload = _valid_reels_payload()
+    generic_payload["narrative_blocks"]["verdict_cta"] = "Gostou? Comente o que achou nos comentarios."
+    generic_piece = engine.create_content_piece("loja_ergo", "cadeira_x1", "reels_short", generic_payload)
+    assert generic_piece["status"] == "draft"
+
+
+def test_comment_automation_strict_validation_and_pre_publish_gates(tmp_path: Path) -> None:
+    _, engine = _seed_feature2_and_3(tmp_path)
+    engine.save_product_dossier("loja_ergo", _valid_product_payload())
+
+    # 1. Contrato explícito mesmo sem CTA de palavra-chave deve ser sempre validado
+    ok_explicit = _valid_reels_payload()
+    ok_explicit["comment_automation"] = _valid_comment_automation()
+    created = engine.create_content_piece("loja_ergo", "cadeira_x1", "reels_short", ok_explicit)
+    ca = created["payload"]["comment_automation"]
+    assert ca["provider"] == "manychat_free"
+    assert ca["activation_mode"] == "post_publish_specific_reel"
+
+    # 2. Validações de tipos estritos, URL https:// sem espaços e divulgação de publicidade
+    invalid_contracts = [
+        "nao_eh_dict",
+        {"keyword": 123, "target_url": "https://a.com", "dm_message": "#publi link"},
+        {"keyword": "  ", "target_url": "https://a.com", "dm_message": "#publi link"},
+        {"keyword": "GUIA", "target_url": "http://a.com", "dm_message": "#publi link"},
+        {"keyword": "GUIA", "target_url": "https://a.com com espaco", "dm_message": "#publi link"},
+        {"keyword": "GUIA", "target_url": "https://", "dm_message": "#publi link"},
+        {"keyword": "GUIA", "target_url": "https://a.com", "dm_message": "Toma o link ai"},
+        {
+            "keyword": "GUIA",
+            "target_url": "https://a.com",
+            "dm_message": "#publi link",
+            "provider": " ManyChat_Free ",
+            "activation_mode": "pre_publish",
+            "allow_paid_pre_publish": True,
+            "operator_confirmed_paid_plan": True,
+        },
+        {
+            "keyword": "GUIA",
+            "target_url": "https://a.com",
+            "dm_message": "#publi link",
+            "provider": "manychat_pro",
+            "activation_mode": "pre_publish",
+            "allow_paid_pre_publish": "true",
+            "operator_confirmed_paid_plan": True,
+        },
+        {
+            "keyword": "GUIA",
+            "target_url": "https://a.com",
+            "dm_message": "#publi link",
+            "provider": "manychat_pro",
+            "activation_mode": "pre_publish",
+            "allow_paid_pre_publish": True,
+            "operator_confirmed_paid_plan": False,
+        },
+    ]
+    for bad_ca in invalid_contracts:
+        p = _valid_reels_payload()
+        p["comment_automation"] = bad_ca
+        with pytest.raises(ValidationError):
+            engine.create_content_piece("loja_ergo", "cadeira_x1", "reels_short", p)
+
+    # 3. Provedor pago + pre_publish + trava dupla booleana estrita -> aceito
+    paid_ok = _valid_reels_payload()
+    paid_ok["comment_automation"] = {
+        **_valid_comment_automation(),
+        "provider": "manychat_pro",
+        "activation_mode": "pre_publish",
+        "allow_paid_pre_publish": True,
+        "operator_confirmed_paid_plan": True,
+    }
+    paid_piece = engine.create_content_piece("loja_ergo", "cadeira_x1", "reels_short", paid_ok)
+    assert paid_piece["payload"]["comment_automation"]["activation_mode"] == "pre_publish"
+
