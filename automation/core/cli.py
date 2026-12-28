@@ -26,6 +26,11 @@ from automation.core.contracts import (
 from automation.core.infra_channels_engine import InfraChannelsEngine
 from automation.core.integrity import build_manifest, verify_integrity
 from automation.core.media_inspect import VALID_ASSET_TYPES, VisualAssetManager
+from automation.core.publishing_engine import (
+    DEFAULT_ANTI_COLLISION_MINUTES,
+    VALID_CHANNELS,
+    PublishingEngine,
+)
 from automation.core.security_guard import DEFAULT_CONSENT_TTL_MINUTES, SecurityGuard
 from automation.core.state_store import StateStore, resolve_confined_path
 from automation.core.strategy_engine import VALID_DIMENSIONS, StrategyEngine
@@ -430,6 +435,115 @@ def _build_parser() -> argparse.ArgumentParser:
         help="ID da peça a exportar. Exemplo: reels_01",
     )
 
+    p_psched = sub.add_parser(
+        "publish-schedule",
+        help="Agenda peça aprovada (America/Sao_Paulo -03:00) com verificação SHA-256 e anticolisão.",
+    )
+    p_psched.add_argument("--project-slug", required=True, help="Slug do projeto. Exemplo: loja_ergo")
+    p_psched.add_argument("--piece-id", required=True, help="ID da peça aprovada. Exemplo: reels_01")
+    p_psched.add_argument("--channel", required=True, choices=list(VALID_CHANNELS))
+    p_psched.add_argument("--account-id", required=True, help="ID da conta alvo. Exemplo: ig_1")
+    p_psched.add_argument(
+        "--scheduled-at",
+        required=True,
+        help="Data/hora ISO-8601 em America/Sao_Paulo (-03:00). Exemplo: 2026-12-29T18:00:00-03:00",
+    )
+    p_psched.add_argument(
+        "--anti-collision-minutes",
+        type=int,
+        default=DEFAULT_ANTI_COLLISION_MINUTES,
+        help="Janela mínima anticolisão em minutos (padrão: 15). Exemplo: 15",
+    )
+    p_psched.add_argument("--strict-cadence", action="store_true")
+
+    p_pplan = sub.add_parser(
+        "publish-plan",
+        help="Gera plano sensitive_write HITL (CLI nativa ou WhatsApp Web no navegador).",
+    )
+    p_pplan.add_argument("--project-slug", required=True, help="Slug do projeto. Exemplo: loja_ergo")
+    p_pplan.add_argument("--queue-id", required=True, help="ID do item agendado. Exemplo: pub_a1b2c3d4e5")
+    p_pplan.add_argument(
+        "--idempotency-key",
+        required=True,
+        help="Chave de idempotência inédita. Exemplo: idem_pub_20261229_01",
+    )
+    p_pplan.add_argument("--hitl-approved", action="store_true")
+    p_pplan.add_argument(
+        "--recipient",
+        default=None,
+        help="Destinatário para canal whatsapp. Exemplo: +5511999999999",
+    )
+    p_pplan.add_argument(
+        "--group-name",
+        default=None,
+        help="Nome do grupo para canal whatsapp. Exemplo: 'Ofertas Ergo VIP'",
+    )
+
+    p_pconf = sub.add_parser(
+        "publish-confirm",
+        help="Confirma resultado pós-execução (published, manual_confirmed, failed) com evidências.",
+    )
+    p_pconf.add_argument("--project-slug", required=True, help="Slug do projeto. Exemplo: loja_ergo")
+    p_pconf.add_argument("--queue-id", required=True, help="ID do item planejado. Exemplo: pub_a1b2c3d4e5")
+    p_pconf.add_argument(
+        "--status",
+        required=True,
+        choices=["published", "manual_confirmed", "failed"],
+    )
+    g_pconf = p_pconf.add_mutually_exclusive_group(required=False)
+    g_pconf.add_argument(
+        "--evidence-json",
+        default=None,
+        help='JSON com evidência de publicação. Exemplo: \'{"post_id": "ig_999", "post_url": "https://instagram.com/p/999"}\'',
+    )
+    g_pconf.add_argument(
+        "--evidence-file",
+        default=None,
+        help="Caminho relativo no workspace para JSON de evidência. Exemplo: inputs/publish_evidence.json",
+    )
+    p_pconf.add_argument(
+        "--reason",
+        default=None,
+        help="Motivo obrigatório quando --status failed. Exemplo: 'Timeout no conector'",
+    )
+
+    p_presched = sub.add_parser(
+        "publish-reschedule",
+        help="Reagenda item failed ou canceled para scheduled (exige nova idempotency_key no próximo plano).",
+    )
+    p_presched.add_argument("--project-slug", required=True, help="Slug do projeto. Exemplo: loja_ergo")
+    p_presched.add_argument("--queue-id", required=True, help="ID do item. Exemplo: pub_a1b2c3d4e5")
+    p_presched.add_argument(
+        "--scheduled-at",
+        required=True,
+        help="Novo horário ISO-8601 em America/Sao_Paulo (-03:00). Exemplo: 2026-12-30T18:00:00-03:00",
+    )
+    p_presched.add_argument(
+        "--anti-collision-minutes",
+        type=int,
+        default=DEFAULT_ANTI_COLLISION_MINUTES,
+        help="Janela mínima anticolisão em minutos (padrão: 15). Exemplo: 15",
+    )
+    p_presched.add_argument("--strict-cadence", action="store_true")
+
+    p_pcanc = sub.add_parser(
+        "publish-cancel",
+        help="Cancela item scheduled ou planned com motivo auditável.",
+    )
+    p_pcanc.add_argument("--project-slug", required=True, help="Slug do projeto. Exemplo: loja_ergo")
+    p_pcanc.add_argument("--queue-id", required=True, help="ID do item. Exemplo: pub_a1b2c3d4e5")
+    p_pcanc.add_argument(
+        "--reason",
+        required=True,
+        help="Motivo obrigatório do cancelamento. Exemplo: 'Mudança de pauta semanal'",
+    )
+
+    p_pexp = sub.add_parser(
+        "publish-export",
+        help="Exporta calendário editorial e fila de publicação em exports/publishing/.",
+    )
+    p_pexp.add_argument("--project-slug", required=True, help="Slug do projeto. Exemplo: loja_ergo")
+
     return parser
 
 
@@ -773,6 +887,72 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
     if args.command == "content-piece-export":
         slug = validate_project_slug(args.project_slug)
         exported = content.export_piece(slug, args.piece_id)
+        return {"status": "ok", **exported}
+
+    publishing = PublishingEngine(store, guard, content_engine=content)
+
+    if args.command == "publish-schedule":
+        slug = validate_project_slug(args.project_slug)
+        item = publishing.schedule_publication(
+            slug,
+            piece_id=args.piece_id,
+            channel=args.channel,
+            target_account_id=args.account_id,
+            scheduled_at=args.scheduled_at,
+            anti_collision_minutes=args.anti_collision_minutes,
+            strict_cadence=bool(args.strict_cadence),
+        )
+        return {"status": "ok", "item": item}
+
+    if args.command == "publish-plan":
+        slug = validate_project_slug(args.project_slug)
+        item = publishing.generate_publish_plan(
+            slug,
+            queue_id=args.queue_id,
+            idempotency_key=args.idempotency_key,
+            hitl_approved=bool(args.hitl_approved),
+            recipient=args.recipient,
+            group_name=args.group_name,
+        )
+        return {"status": "ok", "item": item}
+
+    if args.command == "publish-confirm":
+        slug = validate_project_slug(args.project_slug)
+        evidence = None
+        if args.evidence_json is not None or args.evidence_file is not None:
+            evidence = _load_json_payload(store, slug, args.evidence_json, args.evidence_file)
+        item = publishing.confirm_publication(
+            slug,
+            queue_id=args.queue_id,
+            status=args.status,
+            evidence=evidence,
+            reason=args.reason,
+        )
+        return {"status": "ok", "item": item}
+
+    if args.command == "publish-reschedule":
+        slug = validate_project_slug(args.project_slug)
+        item = publishing.reschedule_publication(
+            slug,
+            queue_id=args.queue_id,
+            scheduled_at=args.scheduled_at,
+            anti_collision_minutes=args.anti_collision_minutes,
+            strict_cadence=bool(args.strict_cadence),
+        )
+        return {"status": "ok", "item": item}
+
+    if args.command == "publish-cancel":
+        slug = validate_project_slug(args.project_slug)
+        item = publishing.cancel_publication(
+            slug,
+            queue_id=args.queue_id,
+            reason=args.reason,
+        )
+        return {"status": "ok", "item": item}
+
+    if args.command == "publish-export":
+        slug = validate_project_slug(args.project_slug)
+        exported = publishing.export_publishing_calendar(slug)
         return {"status": "ok", **exported}
 
     raise ValidationError(f"Subcomando desconhecido: {args.command}")
