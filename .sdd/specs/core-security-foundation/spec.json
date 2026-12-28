@@ -1,0 +1,22 @@
+{
+  "feature_name": "core-security-foundation",
+  "created_at": "2026-12-27T22:57:42-03:00",
+  "updated_at": "2026-12-27T23:09:00-03:00",
+  "language": "pt",
+  "phase": "implemented",
+  "approvals": {
+    "requirements": {
+      "generated": true,
+      "approved": true
+    },
+    "design": {
+      "generated": true,
+      "approved": true
+    },
+    "tasks": {
+      "generated": true,
+      "approved": true
+    }
+  },
+  "ready_for_implementation": true
+}

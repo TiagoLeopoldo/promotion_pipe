@@ -1,0 +1,5 @@
+name: pp_orchestrator
+title: Promotion Pipe Orchestrator
+description: Orquestra a esteira semiautomática de marketing de afiliados do promotion_pipe aplicando os 6 invariantes de segurança via CLI determinística.
+category: "Work and knowledge"
+include_in_prompt: true
