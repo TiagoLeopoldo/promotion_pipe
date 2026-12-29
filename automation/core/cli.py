@@ -29,6 +29,7 @@ from automation.core.dashboard_engine import (
     DashboardExportOptions,
     FreshnessThresholds,
 )
+from automation.core.doctor import run_doctor
 from automation.core.infra_channels_engine import InfraChannelsEngine
 from automation.core.integrity import build_manifest, verify_integrity
 from automation.core.media_inspect import VALID_ASSET_TYPES, VisualAssetManager
@@ -39,9 +40,11 @@ from automation.core.publishing_engine import (
 )
 from automation.core.security_guard import DEFAULT_CONSENT_TTL_MINUTES, SecurityGuard
 from automation.core.skills_updater import rollback_skills, sync_skills
+from automation.core.sqlite_migrations import migrate_database
 from automation.core.state_store import StateStore, resolve_confined_path
 from automation.core.strategy_engine import VALID_DIMENSIONS, StrategyEngine
 from automation.core.versioning import check_compatibility, get_version_info
+from automation.core.workspace_backup import backup_workspace, restore_workspace
 
 DEFAULT_ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -680,6 +683,75 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Caminho completo do backup timestamped a restaurar.",
     )
 
+    p_mig = sub.add_parser(
+        "migrate-workspace",
+        help="Promove business.db do workspace para a versão atual do schema SQLite.",
+        description=(
+            "Executa migração transacional e idempotente via PRAGMA user_version. "
+            "Exemplo: python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe "
+            "migrate-workspace --project-slug meu_projeto"
+        ),
+    )
+    p_mig.add_argument("--project-slug", required=True, help="Slug do projeto.")
+    p_mig.add_argument("--correlation-id", default=None, help="ID opcional de correlação.")
+
+    p_bkp = sub.add_parser(
+        "backup-workspace",
+        help="Gera backup online consistente de business.db e config.json do workspace.",
+        description=(
+            "Cria backup via sqlite3.Connection.backup com manifesto SHA-256 fora de zonas protegidas. "
+            "Exemplo: python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe "
+            "backup-workspace --project-slug meu_projeto"
+        ),
+    )
+    p_bkp.add_argument("--project-slug", required=True, help="Slug do projeto.")
+    p_bkp.add_argument(
+        "--backup-dir",
+        type=Path,
+        default=None,
+        help="Diretório base para backups (default: <root_dir.parent>/.pp_workspace_backups).",
+    )
+    p_bkp.add_argument("--correlation-id", default=None, help="ID opcional de correlação.")
+
+    p_rst = sub.add_parser(
+        "restore-workspace",
+        help="Restaura workspace validado por manifesto SHA-256 com pré-backup e rollback.",
+        description=(
+            "Valida hashes e PRAGMA integrity_check antes de restaurar business.db e config.json. "
+            "Exemplo: python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe "
+            "restore-workspace --project-slug meu_projeto --backup-path ~/workspace/.pp_workspace_backups/meu_projeto_backup_..."
+        ),
+    )
+    p_rst.add_argument("--project-slug", required=True, help="Slug do projeto.")
+    p_rst.add_argument(
+        "--backup-path",
+        type=Path,
+        required=True,
+        help="Caminho completo do diretório de backup a restaurar.",
+    )
+    p_rst.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Valida o backup e exibe o plano JSON sem modificar o workspace.",
+    )
+    p_rst.add_argument(
+        "--safety-backup-dir",
+        type=Path,
+        default=None,
+        help="Diretório para pré-backup automático (default: <root_dir.parent>/.pp_workspace_safety_backups).",
+    )
+    p_rst.add_argument("--correlation-id", default=None, help="ID opcional de correlação.")
+
+    p_doc = sub.add_parser(
+        "doctor",
+        help="Executa diagnóstico estritamente somente leitura em JSON estruturado.",
+        description=(
+            "Verifica integridade, compatibilidade, workspaces e ferramentas opcionais sem modificar dados. "
+            "Exemplo: python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe doctor"
+        ),
+    )
+    p_doc.add_argument("--correlation-id", default=None, help="ID opcional de correlação.")
+
     return parser
 
 
@@ -757,6 +829,31 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
             root_dir=root_dir,
             target_skills_dir=args.target_skills_dir,
             backup_path=args.backup_path,
+        )
+
+    if args.command == "migrate-workspace":
+        slug = validate_project_slug(args.project_slug)
+        store = StateStore(root_dir)
+        db_path = store._db_path(slug)
+        mig_result = migrate_database(db_path, correlation_id=args.correlation_id)
+        return {"project_slug": slug, **mig_result}
+
+    if args.command == "backup-workspace":
+        return backup_workspace(
+            root_dir=root_dir,
+            project_slug=args.project_slug,
+            backup_dir=args.backup_dir,
+            correlation_id=args.correlation_id,
+        )
+
+    if args.command == "restore-workspace":
+        return restore_workspace(
+            root_dir=root_dir,
+            project_slug=args.project_slug,
+            backup_path=args.backup_path,
+            dry_run=bool(args.dry_run),
+            safety_backup_dir=args.safety_backup_dir,
+            correlation_id=args.correlation_id,
         )
 
     if args.command == "dashboard-export":
@@ -1159,6 +1256,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     try:
         args = parser.parse_args(list(argv) if argv is not None else None)
+        if args.command == "doctor":
+            report, exit_code = run_doctor(
+                args.root_dir.resolve(),
+                correlation_id=args.correlation_id,
+            )
+            print(json.dumps(report, ensure_ascii=False))
+            return exit_code
         result = _dispatch(args)
         print(json.dumps(result, ensure_ascii=False))
         return 0

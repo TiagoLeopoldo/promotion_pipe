@@ -67,6 +67,43 @@ class WorkspaceConflictError(ValidationError):
         super().__init__(code="WORKSPACE_CONFLICT", message=message, details=details)
 
 
+class SchemaVersionError(ValidationError):
+    """Versão do schema SQLite incompatível ou mais nova que a suportada pelo núcleo."""
+
+    exit_code = 1
+
+    def __init__(self, message: str, details: dict[str, Any] | None = None) -> None:
+        super().__init__(code="SCHEMA_VERSION_UNSUPPORTED", message=message, details=details)
+
+
+class MigrationError(PromotionPipeError):
+    """Falha transacional durante migração de schema SQLite."""
+
+    exit_code = 1
+
+    def __init__(self, message: str, details: dict[str, Any] | None = None) -> None:
+        super().__init__(
+            code="MIGRATION_FAILED",
+            invariant=None,
+            message=message,
+            details=details,
+        )
+
+
+class BackupError(PromotionPipeError):
+    """Falha de geração, validação ou restauração de backup de workspace."""
+
+    exit_code = 1
+
+    def __init__(self, message: str, details: dict[str, Any] | None = None) -> None:
+        super().__init__(
+            code="BACKUP_FAILED",
+            invariant=None,
+            message=message,
+            details=details,
+        )
+
+
 class PathTraversalError(PromotionPipeError):
     """Tentativa de escape de diretório confinado."""
 

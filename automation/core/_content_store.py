@@ -8,6 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from automation.core.contracts import ValidationError
+from automation.core.sqlite_migrations import (
+    BASELINE_CONTENT_STATEMENTS,
+    ensure_statements,
+)
 
 
 def _content_utc_now() -> str:
@@ -20,75 +24,7 @@ class ContentStoreMixin:
     def _ensure_content_schema(self, db_path: Path) -> None:
         with self._connect(db_path) as conn:
             with conn:
-                conn.executescript(
-                    """
-                    CREATE TABLE IF NOT EXISTS product_dossiers (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        project_slug TEXT NOT NULL,
-                        product_id TEXT NOT NULL,
-                        model_name TEXT NOT NULL,
-                        specs_json TEXT NOT NULL,
-                        physical_traits_json TEXT NOT NULL,
-                        approx_price_range TEXT NOT NULL,
-                        honest_limitation TEXT NOT NULL,
-                        practical_tip TEXT NOT NULL,
-                        affiliate_url TEXT NOT NULL,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL,
-                        UNIQUE (project_slug, product_id)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS content_pieces (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        project_slug TEXT NOT NULL,
-                        piece_id TEXT NOT NULL,
-                        product_id TEXT NOT NULL,
-                        content_format TEXT NOT NULL,
-                        status TEXT NOT NULL,
-                        max_retries_per_scene INTEGER NOT NULL,
-                        payload_json TEXT NOT NULL,
-                        rejection_reason TEXT,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL,
-                        UNIQUE (project_slug, piece_id)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS content_scenes (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        project_slug TEXT NOT NULL,
-                        piece_id TEXT NOT NULL,
-                        scene_index INTEGER NOT NULL,
-                        narrative_block TEXT NOT NULL,
-                        retry_count INTEGER NOT NULL DEFAULT 0,
-                        is_blocked INTEGER NOT NULL DEFAULT 0,
-                        unblock_reason TEXT,
-                        payload_json TEXT NOT NULL,
-                        updated_at TEXT NOT NULL,
-                        UNIQUE (project_slug, piece_id, scene_index)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS content_media_layers (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        project_slug TEXT NOT NULL,
-                        piece_id TEXT NOT NULL,
-                        media_id TEXT NOT NULL,
-                        layer TEXT NOT NULL,
-                        scene_index INTEGER,
-                        relative_path TEXT NOT NULL,
-                        sha256 TEXT NOT NULL,
-                        media_format TEXT NOT NULL,
-                        width INTEGER,
-                        height INTEGER,
-                        duration_sec REAL,
-                        status TEXT NOT NULL,
-                        checklist_json TEXT NOT NULL,
-                        rejection_reason TEXT,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL,
-                        UNIQUE (project_slug, piece_id, media_id)
-                    );
-                    """
-                )
+                ensure_statements(conn, BASELINE_CONTENT_STATEMENTS)
 
     def save_product_dossier(
         self,

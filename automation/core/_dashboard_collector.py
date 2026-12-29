@@ -147,6 +147,7 @@ class DashboardCollector:
     def _open_readonly_db(db_path: Path) -> contextlib.closing[sqlite3.Connection]:
         conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 5000")
         return contextlib.closing(conn)
 
     @staticmethod

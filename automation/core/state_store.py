@@ -13,7 +13,15 @@ from typing import Any
 
 from automation.core._content_store import ContentStoreMixin
 from automation.core.config import load_project_config, save_project_config, validate_project_slug
-from automation.core.versioning import WORKSPACE_SCHEMA_VERSION
+from automation.core.sqlite_migrations import (
+    BASELINE_ALL_STATEMENTS,
+    BASELINE_ANALYTICS_STATEMENTS,
+    BASELINE_INFRA_STATEMENTS,
+    BASELINE_STRATEGY_STATEMENTS,
+    configure_sqlite_connection,
+    ensure_statements,
+)
+from automation.core.versioning import SQLITE_SCHEMA_VERSION, WORKSPACE_SCHEMA_VERSION
 from automation.core.contracts import (
     DuplicateIdempotencyKeyError,
     ExternalActionEnvelope,
@@ -75,134 +83,15 @@ class StateStore(ContentStoreMixin):
     def _connect(self, db_path: Path) -> contextlib.closing[sqlite3.Connection]:
         conn = sqlite3.connect(db_path)
         conn.row_factory = sqlite3.Row
+        configure_sqlite_connection(conn, readonly=False)
         return contextlib.closing(conn)
 
     def _init_schema(self, db_path: Path, binding: ProjectBinding) -> None:
         now = _utc_now_iso()
         with self._connect(db_path) as conn:
             with conn:
-                conn.executescript(
-                    """
-                    CREATE TABLE IF NOT EXISTS project_metadata (
-                        project_slug TEXT PRIMARY KEY,
-                        mode TEXT NOT NULL,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL
-                    );
-
-                    CREATE TABLE IF NOT EXISTS research_consents (
-                        consent_id TEXT PRIMARY KEY,
-                        project_slug TEXT NOT NULL,
-                        source TEXT NOT NULL,
-                        query_scope TEXT NOT NULL,
-                        purpose TEXT NOT NULL,
-                        approved_by_user INTEGER NOT NULL,
-                        created_at TEXT NOT NULL,
-                        expires_at TEXT NOT NULL
-                    );
-
-                    CREATE TABLE IF NOT EXISTS external_actions (
-                        action_id TEXT PRIMARY KEY,
-                        project_slug TEXT NOT NULL,
-                        idempotency_key TEXT UNIQUE,
-                        action_class TEXT NOT NULL,
-                        connector TEXT NOT NULL,
-                        target_account_id TEXT NOT NULL,
-                        evidence_ids_json TEXT NOT NULL,
-                        hitl_approved INTEGER NOT NULL,
-                        status TEXT NOT NULL,
-                        created_at TEXT NOT NULL
-                    );
-
-                    CREATE TABLE IF NOT EXISTS audit_log (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        project_slug TEXT NOT NULL,
-                        event_type TEXT NOT NULL,
-                        details_json TEXT NOT NULL,
-                        created_at TEXT NOT NULL
-                    );
-
-                    CREATE TRIGGER IF NOT EXISTS trg_audit_log_no_update
-                    BEFORE UPDATE ON audit_log
-                    BEGIN
-                        SELECT RAISE(ABORT, 'audit_log is append-only');
-                    END;
-
-                    CREATE TRIGGER IF NOT EXISTS trg_audit_log_no_delete
-                    BEFORE DELETE ON audit_log
-                    BEGIN
-                        SELECT RAISE(ABORT, 'audit_log is append-only');
-                    END;
-
-                    CREATE TABLE IF NOT EXISTS strategy_dimensions (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        project_slug TEXT NOT NULL,
-                        dimension TEXT NOT NULL,
-                        version INTEGER NOT NULL,
-                        status TEXT NOT NULL,
-                        payload_json TEXT NOT NULL,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL,
-                        UNIQUE(project_slug, dimension, version)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS visual_assets (
-                        asset_type TEXT NOT NULL,
-                        project_slug TEXT NOT NULL,
-                        status TEXT NOT NULL,
-                        briefing_json TEXT NOT NULL,
-                        relative_path TEXT,
-                        sha256 TEXT,
-                        width INTEGER,
-                        height INTEGER,
-                        rejection_reason TEXT,
-                        updated_at TEXT NOT NULL,
-                        PRIMARY KEY (project_slug, asset_type)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS social_metric_snapshots (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        project_slug TEXT NOT NULL,
-                        channel TEXT NOT NULL,
-                        account_id TEXT NOT NULL,
-                        period_start TEXT NOT NULL,
-                        period_end TEXT NOT NULL,
-                        reach INTEGER NOT NULL,
-                        impressions INTEGER NOT NULL,
-                        views INTEGER NOT NULL,
-                        retention_pct REAL NOT NULL,
-                        bio_link_clicks INTEGER NOT NULL,
-                        engagement INTEGER NOT NULL,
-                        created_at TEXT NOT NULL
-                    );
-
-                    CREATE TABLE IF NOT EXISTS marketplace_imports (
-                        import_id TEXT PRIMARY KEY,
-                        project_slug TEXT NOT NULL,
-                        marketplace TEXT NOT NULL,
-                        source_relpath TEXT NOT NULL,
-                        file_sha256 TEXT NOT NULL,
-                        row_count INTEGER NOT NULL,
-                        totals_json TEXT NOT NULL,
-                        created_at TEXT NOT NULL,
-                        UNIQUE(project_slug, file_sha256)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS marketplace_metrics (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        import_id TEXT NOT NULL,
-                        project_slug TEXT NOT NULL,
-                        marketplace TEXT NOT NULL,
-                        metric_date TEXT,
-                        program TEXT,
-                        clicks INTEGER NOT NULL,
-                        orders INTEGER NOT NULL,
-                        gross_revenue REAL NOT NULL,
-                        net_commission REAL NOT NULL,
-                        created_at TEXT NOT NULL
-                    );
-                    """
-                )
+                ensure_statements(conn, BASELINE_ALL_STATEMENTS)
+                conn.execute(f"PRAGMA user_version = {SQLITE_SCHEMA_VERSION}")
                 conn.execute(
                     """
                     INSERT OR IGNORE INTO project_metadata (project_slug, mode, created_at, updated_at)
@@ -500,76 +389,9 @@ class StateStore(ContentStoreMixin):
     def _ensure_strategy_schema(self, db_path: Path) -> None:
         with self._connect(db_path) as conn:
             with conn:
-                conn.executescript(
-                    """
-                    CREATE TABLE IF NOT EXISTS strategy_dimensions (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        project_slug TEXT NOT NULL,
-                        dimension TEXT NOT NULL,
-                        version INTEGER NOT NULL,
-                        status TEXT NOT NULL,
-                        payload_json TEXT NOT NULL,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL,
-                        UNIQUE(project_slug, dimension, version)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS visual_assets (
-                        asset_type TEXT NOT NULL,
-                        project_slug TEXT NOT NULL,
-                        status TEXT NOT NULL,
-                        briefing_json TEXT NOT NULL,
-                        relative_path TEXT,
-                        sha256 TEXT,
-                        width INTEGER,
-                        height INTEGER,
-                        rejection_reason TEXT,
-                        updated_at TEXT NOT NULL,
-                        PRIMARY KEY (project_slug, asset_type)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS social_metric_snapshots (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        project_slug TEXT NOT NULL,
-                        channel TEXT NOT NULL,
-                        account_id TEXT NOT NULL,
-                        period_start TEXT NOT NULL,
-                        period_end TEXT NOT NULL,
-                        reach INTEGER NOT NULL,
-                        impressions INTEGER NOT NULL,
-                        views INTEGER NOT NULL,
-                        retention_pct REAL NOT NULL,
-                        bio_link_clicks INTEGER NOT NULL,
-                        engagement INTEGER NOT NULL,
-                        created_at TEXT NOT NULL
-                    );
-
-                    CREATE TABLE IF NOT EXISTS marketplace_imports (
-                        import_id TEXT PRIMARY KEY,
-                        project_slug TEXT NOT NULL,
-                        marketplace TEXT NOT NULL,
-                        source_relpath TEXT NOT NULL,
-                        file_sha256 TEXT NOT NULL,
-                        row_count INTEGER NOT NULL,
-                        totals_json TEXT NOT NULL,
-                        created_at TEXT NOT NULL,
-                        UNIQUE(project_slug, file_sha256)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS marketplace_metrics (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        import_id TEXT NOT NULL,
-                        project_slug TEXT NOT NULL,
-                        marketplace TEXT NOT NULL,
-                        metric_date TEXT,
-                        program TEXT,
-                        clicks INTEGER NOT NULL,
-                        orders INTEGER NOT NULL,
-                        gross_revenue REAL NOT NULL,
-                        net_commission REAL NOT NULL,
-                        created_at TEXT NOT NULL
-                    );
-                    """
+                ensure_statements(
+                    conn,
+                    BASELINE_STRATEGY_STATEMENTS + BASELINE_ANALYTICS_STATEMENTS,
                 )
 
     def save_strategy_dimension(
@@ -883,32 +705,7 @@ class StateStore(ContentStoreMixin):
         """Migração idempotente das tabelas de Feature 3 em workspaces existentes."""
         with self._connect(db_path) as conn:
             with conn:
-                conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS channel_states (
-                        project_slug TEXT NOT NULL,
-                        channel TEXT NOT NULL,
-                        step_key TEXT NOT NULL,
-                        status TEXT NOT NULL,
-                        evidence_ids_json TEXT NOT NULL,
-                        plan_json TEXT NOT NULL,
-                        updated_at TEXT NOT NULL,
-                        PRIMARY KEY (project_slug, channel, step_key)
-                    )
-                    """
-                )
-                conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS published_endpoints (
-                        project_slug TEXT NOT NULL,
-                        endpoint_type TEXT NOT NULL,
-                        url TEXT NOT NULL,
-                        bundle_sha256 TEXT NOT NULL,
-                        updated_at TEXT NOT NULL,
-                        PRIMARY KEY (project_slug, endpoint_type)
-                    )
-                    """
-                )
+                ensure_statements(conn, BASELINE_INFRA_STATEMENTS)
 
     def bind_cloudflare_pages(
         self, project_slug: str, pages_project_name: str
@@ -1193,51 +990,7 @@ class StateStore(ContentStoreMixin):
         """Cria tabelas de analytics de forma idempotente para workspaces existentes."""
         with self._connect(db_path) as conn:
             with conn:
-                conn.executescript(
-                    """
-                    CREATE TABLE IF NOT EXISTS social_metric_snapshots (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        project_slug TEXT NOT NULL,
-                        channel TEXT NOT NULL,
-                        account_id TEXT NOT NULL,
-                        period_start TEXT NOT NULL,
-                        period_end TEXT NOT NULL,
-                        reach INTEGER NOT NULL,
-                        impressions INTEGER NOT NULL,
-                        views INTEGER NOT NULL,
-                        retention_pct REAL NOT NULL,
-                        bio_link_clicks INTEGER NOT NULL,
-                        engagement INTEGER NOT NULL,
-                        created_at TEXT NOT NULL
-                    );
-
-                    CREATE TABLE IF NOT EXISTS marketplace_imports (
-                        import_id TEXT PRIMARY KEY,
-                        project_slug TEXT NOT NULL,
-                        marketplace TEXT NOT NULL,
-                        source_relpath TEXT NOT NULL,
-                        file_sha256 TEXT NOT NULL,
-                        row_count INTEGER NOT NULL,
-                        totals_json TEXT NOT NULL,
-                        created_at TEXT NOT NULL,
-                        UNIQUE(project_slug, file_sha256)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS marketplace_metrics (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        import_id TEXT NOT NULL,
-                        project_slug TEXT NOT NULL,
-                        marketplace TEXT NOT NULL,
-                        metric_date TEXT,
-                        program TEXT,
-                        clicks INTEGER NOT NULL,
-                        orders INTEGER NOT NULL,
-                        gross_revenue REAL NOT NULL,
-                        net_commission REAL NOT NULL,
-                        created_at TEXT NOT NULL
-                    );
-                    """
-                )
+                ensure_statements(conn, BASELINE_ANALYTICS_STATEMENTS)
 
     def save_social_snapshot(
         self,

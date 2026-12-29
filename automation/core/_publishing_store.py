@@ -9,6 +9,11 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
+from automation.core.sqlite_migrations import (
+    BASELINE_PUBLISHING_STATEMENTS,
+    configure_sqlite_connection,
+    ensure_statements,
+)
 from automation.core.state_store import StateStore
 
 
@@ -25,45 +30,14 @@ class PublishingStore:
     def _connect(self, db_path: Path) -> sqlite3.Connection:
         conn = sqlite3.connect(db_path)
         conn.row_factory = sqlite3.Row
+        configure_sqlite_connection(conn, readonly=False)
         return conn
 
     def _ensure_schema(self, project_slug: str) -> Path:
         db_path = self.store._db_path(project_slug)
         with closing(self._connect(db_path)) as conn:
             with conn:
-                conn.executescript(
-                    """
-                    CREATE TABLE IF NOT EXISTS publishing_queue (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        project_slug TEXT NOT NULL,
-                        queue_id TEXT NOT NULL,
-                        piece_id TEXT NOT NULL,
-                        content_format TEXT NOT NULL,
-                        channel TEXT NOT NULL,
-                        target_account_id TEXT NOT NULL,
-                        scheduled_at TEXT NOT NULL,
-                        status TEXT NOT NULL,
-                        idempotency_key TEXT,
-                        media_hashes_json TEXT NOT NULL,
-                        plan_json TEXT,
-                        evidence_json TEXT,
-                        failure_reason TEXT,
-                        cadence_warning_json TEXT,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL,
-                        UNIQUE (project_slug, queue_id)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS publishing_idempotency_keys (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        project_slug TEXT NOT NULL,
-                        idempotency_key TEXT NOT NULL,
-                        queue_id TEXT NOT NULL,
-                        recorded_at TEXT NOT NULL,
-                        UNIQUE (project_slug, idempotency_key)
-                    );
-                    """
-                )
+                ensure_statements(conn, BASELINE_PUBLISHING_STATEMENTS)
         return db_path
 
     def _row_to_dict(self, row: sqlite3.Row) -> dict[str, Any]:

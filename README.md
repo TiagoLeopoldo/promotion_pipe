@@ -222,3 +222,27 @@ python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe rollback-sk
 ```
 
 O `rollback-skills` restaura exclusivamente as 6 skills `pp_*` conforme o `backup_manifest.json` validado, preservando intactas todas as skills legadas ou de terceiros (`RN-SEC-06`).
+
+### Diagnóstico, Migração SQLite e Backup de Workspace
+
+Para diagnosticar o ambiente, migrar bancos legados (`PRAGMA user_version = 0` → `1`) e realizar backups ou restaurações seguras de um workspace:
+
+```bash
+# 1. Diagnóstico somente leitura (integridade, compatibilidade, workspaces e ferramentas opcionais)
+python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe doctor
+
+# 2. Migração transacional e idempotente de workspace legado (user_version 0 -> 1)
+python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe migrate-workspace \
+  --project-slug meu_projeto
+
+# 3. Backup online consistente (escopo v1: business.db + config.json + backup_manifest.json)
+python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe backup-workspace \
+  --project-slug meu_projeto
+
+# 4. Restauração validada (use --dry-run para simular antes de aplicar)
+python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe restore-workspace \
+  --project-slug meu_projeto \
+  --backup-path ~/workspace/.pp_workspace_backups/meu_projeto_backup_<TIMESTAMP> --dry-run
+```
+
+> **Escopo v1 do backup de workspace:** o `backup-workspace` protege o banco `business.db` (via API online `sqlite3.Connection.backup`), `config.json` e o manifesto SHA-256 (`backup_manifest.json`) fora de zonas protegidas. Diretórios auxiliares como `quarantine/`, `exports/` e `assets/` ficam fora do escopo v1.

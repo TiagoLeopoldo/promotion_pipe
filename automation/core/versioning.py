@@ -12,6 +12,7 @@ from automation.core.contracts import ValidationError
 CORE_VERSION: str = "0.1.0"
 SKILLS_COMPATIBILITY_RANGE: str = ">=0.1.0,<0.2.0"
 WORKSPACE_SCHEMA_VERSION: str = "1.0.0"
+SQLITE_SCHEMA_VERSION: int = 1
 
 AUTHORIZED_PP_SKILLS: tuple[str, ...] = (
     "pp_analytics",
