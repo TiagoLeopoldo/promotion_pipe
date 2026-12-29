@@ -36,13 +36,21 @@ Para instalar pela primeira vez, abra um chat novo no Meta Muse e envie a mensag
 
 > *"Quero instalar o projeto `promotion_pipe` nesta VM do Meta Muse. Execute os passos abaixo e me mostre o resultado:*
 > *1. Clone `[https://github.com/TiagoLeopoldo/promotion_pipe.git](https://github.com/TiagoLeopoldo/promotion_pipe.git)` em `~/workspace/promotion_pipe` (se a pasta já existir, apenas rode `git pull origin main` dentro dela).*
-> *2. Copie as 6 pastas de skills de `~/workspace/promotion_pipe/automation/skills/` para `~/workspace/custom-skills/` (`pp_orchestrator`, `pp_strategy_brand`, `pp_infra_channels`, `pp_analytics`, `pp_content_production` e `pp_publishing`), substituindo apenas essas 6 caso já existam — sem mexer em nenhuma outra pasta de `~/workspace/custom-skills/`.*
-> *3. Rode `cd ~/workspace/promotion_pipe && python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe verify-integrity` e confirme que a verificação retornou `status: ok` com `33` arquivos validados.*
-> *4. Confirme que as 6 skills `pp_*` estão presentes em `~/workspace/custom-skills/`."*
+> *2. Execute o instalador seguro para sincronizar exclusivamente as 6 skills `pp_*` para `~/workspace/custom-skills/` (sem tocar em skills legadas ou de terceiros): `cd ~/workspace/promotion_pipe && python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe sync-skills --target-skills-dir ~/workspace/custom-skills`.*
+> *3. Confirme no relatório JSON retornado que `status` é `ok`, `integrity_verified` é `true` e que as 6 skills `pp_*` estão presentes em `~/workspace/custom-skills/`.*
+> *4. (Opcional) Consulte a versão oficial e compatibilidade com `python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe version` e `check-compatibility`.*
 
 ### Como atualizar o projeto depois
 
-Sempre que houver uma versão nova no GitHub, peça no Muse para rodar `git pull origin main` em `~/workspace/promotion_pipe`, copiar novamente apenas as 6 pastas `pp_*` para `~/workspace/custom-skills/` e rodar `verify-integrity` para confirmar que está tudo íntegro.
+Sempre que houver uma versão nova no GitHub, peça no Muse para rodar `git pull origin main` em `~/workspace/promotion_pipe` e executar novamente o atualizador seguro (`sync-skills`):
+
+```bash
+cd ~/workspace/promotion_pipe
+git pull origin main
+python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe sync-skills --target-skills-dir ~/workspace/custom-skills
+```
+
+O comando `sync-skills` verifica `verify-integrity` antes e depois, valida a compatibilidade de versão, cria backup automático com timestamp em `~/workspace/.pp_skills_backups/` antes de substituir qualquer pasta alterada e executa **rollback automático** em caso de falha. Para simular antes de aplicar, adicione `--dry-run`.
 
 ---
 
@@ -108,7 +116,7 @@ Você não precisa configurar tudo do zero toda vez — a esteira já aplica aut
 - **Ativar o Flow só quando precisar de movimento real:** *"Para o produto Y, o movimento faz diferença na venda — use o modo `flow_clips_local_edit`."*
 - **Ajustar um parâmetro:** *"Deixe o volume do lo-fi em `0.35` nesse vídeo, mantendo todo o resto no padrão."*
 
-> **Lembrete após atualizar o repositório na VM:** sempre que puxar novidades do GitHub (`git pull origin main`), lembre-se de copiar novamente as pastas `pp_content_production` e `pp_publishing` (junto com as demais skills `pp_*`) para `~/workspace/custom-skills/` e rodar `verify-integrity` na VM para manter as skills e o manifesto sincronizados.
+> **Lembrete após atualizar o repositório na VM:** sempre que puxar novidades do GitHub (`git pull origin main`), execute `python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe sync-skills --target-skills-dir ~/workspace/custom-skills` para manter as 6 skills `pp_*` e o manifesto sincronizados com segurança.
 
 ---
 
@@ -124,7 +132,7 @@ Quando você cria um vídeo curto (`reels_short`) para o Instagram, o sistema di
 - **Rótulo nativo de IA no Instagram:** assim que o Reel é publicado, o plano orienta conferir no app se o rótulo nativo de IA apareceu; se não aparecer, tentar adicionar pela opção **Editar** do post; e, se não estiver disponível, avisar você com o caminho no aplicativo — **sem nunca apagar nem republicar o vídeo**.
 - **Alertas sem perder o registro:** se a automação ou o rótulo nativo de IA ainda dependerem de uma ação manual sua no app, o sistema mantém o post salvo como **`published`** e registra um **alerta claro** no calendário (`calendar.json` e `calendar.md`) e no histórico de auditoria até você concluir o ajuste.
 
-> **Ressincronização na VM:** após atualizar o código via `git pull origin main`, lembre-se de ressincronizar `pp_content_production` e `pp_publishing` em `~/workspace/custom-skills/` e executar `python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe verify-integrity`.
+> **Ressincronização na VM:** após atualizar o código via `git pull origin main`, execute `python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe sync-skills --target-skills-dir ~/workspace/custom-skills` para ressincronizar com segurança as 6 skills `pp_*`.
 
 ---
 
@@ -144,7 +152,7 @@ Sempre que você acionar o `promotion_pipe` no chat do Meta Muse (mesmo antes de
 ### Como funcionam os botões guiados (1-2-3)
 - **Botão principal (`Copiar pedido para ...`):** segue o fluxo *Toque para copiar → Cole no chat com o Muse → Confirme quando ele pedir*, com feedback acessível para leitores de tela (`Copiado. Agora cole no chat com o Muse.`) e fallback manual honesto caso o navegador bloqueie a cópia automática.
 
-> **Ressincronização na VM:** após atualizar o código via `git pull origin main`, lembre-se de copiar novamente a skill `pp_orchestrator` (junto com as demais skills `pp_*`) para `~/workspace/custom-skills/` e rodar `python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe verify-integrity` (confirmando `33` arquivos validados).
+> **Ressincronização na VM:** após atualizar o código via `git pull origin main`, execute `python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe sync-skills --target-skills-dir ~/workspace/custom-skills` para sincronizar as 6 skills `pp_*` com verificação de integridade (`verify-integrity`).
 
 ---
 
@@ -178,3 +186,39 @@ pytest -v --cov=automation.core --cov-report=term-missing
 - **`Miss`:** linhas não exercitadas pelos testes durante a execução.
 - **`Cover`:** percentual de cobertura do módulo (`(Stmts - Miss) / Stmts`).
 - **`Missing`:** intervalos exatos de linhas sem cobertura para orientar novos testes de regressão.
+
+---
+
+## Versionamento, Release Manual e Rollback
+
+### Versionamento Semântico e Compatibilidade
+- O projeto segue **Versionamento Semântico (`MAJOR.MINOR.PATCH`)** com fonte única da verdade em `automation/core/versioning.py` (`CORE_VERSION`, `SKILLS_COMPATIBILITY_RANGE` e `WORKSPACE_SCHEMA_VERSION`), espelhada em `pyproject.toml` e validada automaticamente por testes de paridade.
+- Para consultar versão e compatibilidade na VM (sem `pip install`):
+
+```bash
+python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe version
+python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe check-compatibility
+```
+
+### Processo de Release Manual
+1. Atualize `CORE_VERSION` (e, se aplicável, `SKILLS_COMPATIBILITY_RANGE` / `WORKSPACE_SCHEMA_VERSION`) em `automation/core/versioning.py` e `[project].version` em `pyproject.toml`.
+2. Registre as mudanças no `CHANGELOG.md` seguindo o padrão *Keep a Changelog*.
+3. Regenere o manifesto criptográfico e valide os portões locais:
+   ```bash
+   python3 -m automation.core.cli --root-dir . build-manifest
+   python3 -m compileall -q automation tests
+   pytest -v --cov=automation.core --cov-report=term-missing
+   python3 -m automation.core.cli --root-dir . verify-integrity
+   ```
+4. Criação de tags Git ou publicação de release no GitHub ocorrem **somente por decisão humana explícita** (nunca de forma automática).
+
+### Rollback Explícito das Skills `pp_*`
+Caso precise reverter `~/workspace/custom-skills` para um estado anterior após uma atualização, utilize o caminho do backup timestamped informado no relatório JSON do `sync-skills`:
+
+```bash
+python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe rollback-skills \
+  --target-skills-dir ~/workspace/custom-skills \
+  --backup-path ~/workspace/.pp_skills_backups/pp_skills_backup_<TIMESTAMP>
+```
+
+O `rollback-skills` restaura exclusivamente as 6 skills `pp_*` conforme o `backup_manifest.json` validado, preservando intactas todas as skills legadas ou de terceiros (`RN-SEC-06`).

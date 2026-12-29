@@ -13,6 +13,7 @@ from typing import Any
 
 from automation.core._content_store import ContentStoreMixin
 from automation.core.config import load_project_config, save_project_config, validate_project_slug
+from automation.core.versioning import WORKSPACE_SCHEMA_VERSION
 from automation.core.contracts import (
     DuplicateIdempotencyKeyError,
     ExternalActionEnvelope,

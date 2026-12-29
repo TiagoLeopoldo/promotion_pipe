@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "promotion-pipe"
+version = "0.1.0"
+description = "Esteira semiautomática de marketing de afiliados com validação determinística e blindagem em Python 3.12 stdlib."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { file = "LICENSE" }
+authors = [
+  { name = "Tiago de Noronha Leopoldo" },
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "License :: Other/Proprietary License",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0,<9.0",
+  "pytest-cov>=5.0,<7.0",
+  "pyyaml>=6.0,<7.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["automation*"]

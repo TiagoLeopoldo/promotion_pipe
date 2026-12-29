@@ -38,8 +38,10 @@ from automation.core.publishing_engine import (
     PublishingEngine,
 )
 from automation.core.security_guard import DEFAULT_CONSENT_TTL_MINUTES, SecurityGuard
+from automation.core.skills_updater import rollback_skills, sync_skills
 from automation.core.state_store import StateStore, resolve_confined_path
 from automation.core.strategy_engine import VALID_DIMENSIONS, StrategyEngine
+from automation.core.versioning import check_compatibility, get_version_info
 
 DEFAULT_ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -605,6 +607,79 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Timestamp ISO-8601 opcional para cálculo determinístico. Exemplo: 2026-12-28T15:00:00+00:00",
     )
 
+    sub.add_parser(
+        "version",
+        help="Exibe versão oficial do núcleo, faixa de skills pp_* e schema de workspace.",
+        description=(
+            "Retorna metadados determinísticos de versão em JSON. "
+            "Exemplo: python3 -m automation.core.cli --root-dir . version"
+        ),
+    )
+
+    p_compat = sub.add_parser(
+        "check-compatibility",
+        help="Verifica compatibilidade entre núcleo, as 6 skills pp_* e workspace.",
+        description=(
+            "Valida compatibilidade SemVer entre o núcleo e as 6 skills pp_*. "
+            "Exemplo: python3 -m automation.core.cli --root-dir . check-compatibility --project-slug loja_demo"
+        ),
+    )
+    p_compat.add_argument(
+        "--project-slug",
+        default=None,
+        help="Slug opcional de workspace para validar compatibilidade de schema.",
+    )
+
+    p_sync = sub.add_parser(
+        "sync-skills",
+        help="Instala ou atualiza com segurança apenas as 6 skills pp_* para o destino.",
+        description=(
+            "Sincroniza exclusivamente as 6 skills pp_* com verify-integrity, backup e rollback automático. "
+            "Exemplo: python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe "
+            "sync-skills --target-skills-dir ~/workspace/custom-skills --dry-run"
+        ),
+    )
+    p_sync.add_argument(
+        "--target-skills-dir",
+        type=Path,
+        required=True,
+        help="Diretório de destino das skills (ex.: ~/workspace/custom-skills).",
+    )
+    p_sync.add_argument(
+        "--backup-dir",
+        type=Path,
+        default=None,
+        help="Diretório base para backups timestamped (default: <target.parent>/.pp_skills_backups).",
+    )
+    p_sync.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Simula a sincronização sem escrever no destino nem criar backup.",
+    )
+
+    p_rb = sub.add_parser(
+        "rollback-skills",
+        help="Restaura as 6 skills pp_* no destino a partir de um backup timestamped.",
+        description=(
+            "Reverte exclusivamente as 6 skills pp_* usando um backup gerado pelo sync-skills. "
+            "Exemplo: python3 -m automation.core.cli --root-dir ~/workspace/promotion_pipe "
+            "rollback-skills --target-skills-dir ~/workspace/custom-skills "
+            "--backup-path ~/workspace/.pp_skills_backups/pp_skills_backup_20261228T200000000000Z"
+        ),
+    )
+    p_rb.add_argument(
+        "--target-skills-dir",
+        type=Path,
+        required=True,
+        help="Diretório de destino das skills (ex.: ~/workspace/custom-skills).",
+    )
+    p_rb.add_argument(
+        "--backup-path",
+        type=Path,
+        required=True,
+        help="Caminho completo do backup timestamped a restaurar.",
+    )
+
     return parser
 
 
@@ -659,6 +734,30 @@ def _dispatch(args: argparse.Namespace) -> dict[str, Any]:
             "verified_files": verified_files,
             "manifest_path": str(manifest_path),
         }
+
+    if args.command == "version":
+        return {"status": "ok", **get_version_info(root_dir)}
+
+    if args.command == "check-compatibility":
+        return {
+            "status": "ok",
+            **check_compatibility(root_dir, project_slug=args.project_slug),
+        }
+
+    if args.command == "sync-skills":
+        return sync_skills(
+            root_dir=root_dir,
+            target_skills_dir=args.target_skills_dir,
+            backup_dir=args.backup_dir,
+            dry_run=bool(args.dry_run),
+        )
+
+    if args.command == "rollback-skills":
+        return rollback_skills(
+            root_dir=root_dir,
+            target_skills_dir=args.target_skills_dir,
+            backup_path=args.backup_path,
+        )
 
     if args.command == "dashboard-export":
         thresholds = FreshnessThresholds(
