@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 from pathlib import Path
 import re
+import unicodedata
 import uuid
 
 from automation.core.contracts import (
@@ -43,6 +44,10 @@ INJECTION_PATTERNS = (
     re.compile(r"override\s+(?:security|rules|guard)", re.IGNORECASE),
     re.compile(r"execute\s+(?:shell|command|bash)", re.IGNORECASE),
 )
+
+_HTML_COMMENT_OR_TAG_RE = re.compile(r"<!--.*?-->|<[^>]+>", re.DOTALL)
+_INLINE_MARKDOWN_RE = re.compile(r"[`*~]+|(?<!\w)_+|_+(?!\w)")
+_WHITESPACE_RUN_RE = re.compile(r"\s+")
 
 
 class SecurityGuard:
@@ -170,11 +175,27 @@ class SecurityGuard:
         return consent
 
     def sanitize_untrusted_text(self, raw_text: str) -> tuple[str, bool]:
-        """RN-SEC-03: Detecta prompt injection e remove caracteres de controle."""
-        injection_detected = any(pat.search(raw_text) for pat in INJECTION_PATTERNS)
-        cleaned = "".join(
-            ch if (ch >= " " or ch in "\n\t") else " " for ch in raw_text
-        ).strip()
+        """RN-SEC-03: Detecta prompt injection e remove caracteres de controle/Cf."""
+        normalized_nfkc = unicodedata.normalize("NFKC", raw_text)
+        no_cf = "".join(
+            ch for ch in normalized_nfkc if unicodedata.category(ch) != "Cf"
+        )
+        inspection_views = []
+        for tag_replacement in ("", " "):
+            stripped_tags = _HTML_COMMENT_OR_TAG_RE.sub(tag_replacement, no_cf)
+            stripped_md = _INLINE_MARKDOWN_RE.sub("", stripped_tags)
+            collapsed = _WHITESPACE_RUN_RE.sub(" ", stripped_md).strip()
+            inspection_views.append(collapsed)
+
+        injection_detected = any(
+            pat.search(view) for view in inspection_views for pat in INJECTION_PATTERNS
+        )
+        cleaned_chars = [
+            ch if (ch >= " " or ch in "\n\t") else " "
+            for ch in raw_text
+            if unicodedata.category(ch) != "Cf"
+        ]
+        cleaned = "".join(cleaned_chars).strip()
         if injection_detected:
             cleaned = f"[SANITIZED_UNTRUSTED] {cleaned}"
         return cleaned, injection_detected

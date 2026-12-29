@@ -13,6 +13,7 @@ e este projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Backup online consistente e restauração segura de workspaces (`automation/core/workspace_backup.py`, escopo v1: `business.db` via `sqlite3.Connection.backup` + `config.json` + `backup_manifest.json` SHA-256), com bloqueio de zonas protegidas (`--root-dir`, `workspaces/`, `automation/`, `.git/`, `.sdd/`, `tests/`), `--dry-run`, pré-backup automático e rollback integral em falha.
 - Diagnóstico estritamente somente leitura (`automation/core/doctor.py`) com saída JSON estruturada, inspeção de workspaces (`user_version`, `PRAGMA integrity_check`, `config.json`), verificação informativa de `ffmpeg`/`ffprobe` e códigos de saída determinísticos (`0`, `1`, `2`).
 - Helper de log estruturado JSON com `correlation_id` e redação estendida de segredos, links de afiliado e IDs sensíveis (`automation/core/structured_log.py`) e subcomandos CLI `migrate-workspace`, `backup-workspace`, `restore-workspace` e `doctor`.
+- Suítes 100% offline e determinísticas de contratos de conectores (`tests/test_connector_contracts.py`), testes adversariais das invariantes `RN-SEC-01` a `RN-SEC-06` (`tests/test_security_adversarial.py`) e cobertura de ramos críticos (`tests/test_coverage_critical_branches.py`), além de hardening cirúrgico em `automation/core/security_guard.py` (`sanitize_untrusted_text`) contra ofuscação Unicode `NFKC`, caracteres invisíveis `Cf`, multilinhas e markup inline.
 
 ## [0.1.0] - 2026-12-28
 
